@@ -19,6 +19,10 @@
     "./fields": {
       "types": "./src/fields.d.mts",
       "import": "./src/fields.mjs"
+    },
+    "./migration": {
+      "types": "./src/migration.d.mts",
+      "import": "./src/migration.mjs"
     }
   },
   "scripts": {
@@ -37,11 +41,15 @@
     "LICENSE",
     "README.md",
     "README.ja.md",
+    "MIGRATION.md",
     "src/index.mjs",
     "src/index.d.mts",
     "src/browser.mjs",
     "src/browser.d.mts",
     "src/fields.mjs",
-    "src/fields.d.mts"
+    "src/fields.d.mts",
+    "src/envelope.mjs",
+    "src/migration.mjs",
+    "src/migration.d.mts"
   ]
 }

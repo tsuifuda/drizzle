@@ -50,7 +50,11 @@ Return only the unprotected columns the list view needs. For details, check the 
 In the Kamibiyori demo, an unlocked list can show contract numbers for up to five minutes in the same tab. Message bodies and contact details require separate authentication for each inquiry. Reusing authentication still requires the decryption service to respond for each protected record.
 
 - Do not reuse record IDs. Relay registration and your database write are separate operations. If the write fails after registration, retry with a new ID and decide how to monitor or clean up unused registrations.
-- The integrating application is responsible for collecting plaintext safely, keeping it out of logs, and enforcing access permissions. This adapter does not assign reading permissions. Searching encrypted names, bulk migration or editing of existing encrypted data, and PostgreSQL or MySQL support are outside the initial scope.
+- The integrating application is responsible for collecting plaintext safely, keeping it out of logs, and enforcing access permissions. This adapter does not assign reading permissions. Searching encrypted names, editing encrypted records, and PostgreSQL or MySQL support are outside the initial scope.
+
+## Migrate existing data
+
+The [backfill helper](MIGRATION.md) encrypts existing rows in batches and lets you resume from a checkpoint. It does not remove your original plaintext columns.
 
 ## Test it locally
 
