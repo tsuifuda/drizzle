@@ -36,6 +36,7 @@
   "files": [
     "LICENSE",
     "README.md",
+    "README.ja.md",
     "src/index.mjs",
     "src/index.d.mts",
     "src/browser.mjs",

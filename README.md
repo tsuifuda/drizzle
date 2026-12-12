@@ -1,16 +1,18 @@
 # Tsuifuda for Drizzle
 
-Drizzle ORM (SQLite / Cloudflare D1) と Tsuifuda Passkey Vault をつなぐ開発中のアダプターです。問い合わせ管理なら、受付日と対応状況は普通の列に残し、氏名・連絡先を1つの暗号化列に保存します。SELECT やフィルターでは自動復号しません。保護する項目名の定義は、ブラウザでもそのまま使えます。
+[日本語](README.ja.md)
 
-## 導入側で書くコード
+Encrypt selected fields in a Drizzle ORM application with Tsuifuda Passkey Vault. In a support inbox, for example, staff can still filter by date or status while names and contact details are stored in an encrypted column. The adapter supports SQLite and Cloudflare D1. It does not decrypt fields automatically when you query the database.
 
-パッケージは開発中で、npmには未公開です。書き込み側には Drizzle ORM と対応する Tsuifuda SDK が必要です。
+## Integrate it into your app
 
-1. Drizzle のスキーマに `protectedFieldsColumn("protected_details").notNull()` を追加する。
-2. **書き込みサーバー**で、保護する項目名と、初期設定済みの Relay の `ThresholdRegistry` サービスバインディングを渡す。暗号化にはインストール済みの SDK を使うので、暗号化関数を自分で渡す必要はありません。
-3. 新しいレコードIDを発行し、返った暗号文だけを保存する。
+The adapter is in development and is not available on npm yet. Your write server needs Drizzle ORM and a compatible Tsuifuda SDK.
 
-Cloudflare Workers の場合は、**書き込みサーバー側だけ**に次のサービスバインディングを追加します。登録口はブラウザや公開APIに中継しません。Relayの初期設定は [導入手順](https://github.com/tsuifuda/relay/blob/main/docs/deployment.md) を参照してください。
+1. Add a column with `protectedFieldsColumn("protected_details").notNull()` to your Drizzle schema.
+2. Pass the field names and a private `ThresholdRegistry` binding from an initialized Relay to `createProtectedFieldsWriter`. The writer uses the installed SDK, so you do not need to supply an encryption function.
+3. Generate a fresh record ID and store the returned ciphertext. Keep fields you need for ordinary filtering in separate columns.
+
+On Cloudflare Workers, add the following binding **only to the server that writes records**. Do not expose the registry to the browser or proxy it through a public API. See the [Relay setup guide](https://github.com/tsuifuda/relay/blob/main/docs/deployment.md).
 
 ```toml
 [[services]]
@@ -24,7 +26,7 @@ import { createProtectedFieldsWriter, protectedFieldsColumn } from "@tsuifuda/dr
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { defineProtectedFields } from "@tsuifuda/drizzle/fields";
 
-// アプリ側ではこの定義を共有モジュールに置く。
+// Put this definition in a module shared by the write server and the browser.
 const fields = defineProtectedFields("name", "contact");
 
 const inquiries = sqliteTable("inquiries", {
@@ -35,7 +37,7 @@ const inquiries = sqliteTable("inquiries", {
 
 const seal = createProtectedFieldsWriter({
   fields,
-  registry: env.THRESHOLD_REGISTRY, // 書き込みサーバーだけに設定
+  registry: env.THRESHOLD_REGISTRY,
 });
 const id = crypto.randomUUID();
 await db.insert(inquiries).values({
@@ -43,13 +45,15 @@ await db.insert(inquiries).values({
 });
 ```
 
-一覧で返すのは必要な公開列だけです。詳細を開くときは、アプリの閲覧許可を確認してから、ブラウザでパスキーを使って開いたSDKセッションと、暗号文を `openProtectedFields`（`@tsuifuda/drizzle/browser`）に渡します。詳細を閉じるたびに画面から平文を取り除きます。デモでは認証済みのセッションを同じタブ内のメモリで最長5分だけ再利用します。時間切れ・手動ロック・再読み込みで終了し、閲覧するレコードごとに復号支援サービスへの確認は引き続き行います。
+Return only the unprotected columns the list view needs. For details, check the user's permission in your app, then pass the ciphertext and a passkey-unlocked browser SDK session to `openProtectedFields` from `@tsuifuda/drizzle/browser`. Clear plaintext from the view when the user leaves it.
 
-- レコードIDは保存後に使い回しません。暗号文の登録とアプリDBの書き込みは別で、DB書き込み失敗後などの再試行には新しいIDが必要です。本番では孤立した登録の監視と扱いを決めてください。
-- 平文の取得・ログ・権限は導入先の責任です。暗号化した氏名での検索、既存DBの一括移行・編集、PostgreSQL/MySQLはこの初版の範囲外です。閲覧権限を決める機能はこのアダプターには含みません。
+In the Kamibiyori demo, an unlocked list can show contract numbers for up to five minutes in the same tab. Message bodies and contact details require separate authentication for each inquiry. Reusing authentication still requires the decryption service to respond for each protected record.
 
-## 動作確認
+- Do not reuse record IDs. Relay registration and your database write are separate operations. If the write fails after registration, retry with a new ID and decide how to monitor or clean up unused registrations.
+- The integrating application is responsible for collecting plaintext safely, keeping it out of logs, and enforcing access permissions. This adapter does not assign reading permissions. Searching encrypted names, bulk migration or editing of existing encrypted data, and PostgreSQL or MySQL support are outside the initial scope.
 
-`npm ci` のあと `npm test`。SDKはnpmから入るため、別のチェックアウトは不要です。`npm run check:package` は配布用のアーカイブを一時プロジェクトにインストールし、実際のSDKで暗号化・Drizzle経由の保存・復号まで確認します。
+## Test it locally
 
-本物のSDKとD1を組み合わせた導入例は [紙日和の問い合わせ管理デモ](https://github.com/tsuifuda/demo) に移しました。デモアプリはパッケージの配布物に含まれません。
+Run `npm ci`, then `npm test`. The tests use the SDK from npm, so a separate SDK checkout is not required. `npm run check:package` installs the packaged adapter into a temporary project and verifies encryption, database storage through Drizzle, and decryption using the published SDK.
+
+The [Kamibiyori support desk demo](https://github.com/tsuifuda/demo) shows the SDK and D1 working together. It is not included in the package and is not a production Relay deployment example.
