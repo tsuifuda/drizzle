@@ -1,3 +1,4 @@
+import { sealThresholdRecord as sdkSealThresholdRecord } from "@tsuifuda/sdk/threshold";
 import { customType } from "drizzle-orm/sqlite-core";
 import { defineProtectedFields } from "./fields.mjs";
 
@@ -22,10 +23,10 @@ export const protectedFieldsColumn = customType({
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(id);
 
 /**
- * Server-only helper. Pass the SDK's sealThresholdRecord and a private
+ * Server-only helper. Uses the installed SDK unless explicitly overridden. Pass a private
  * ThresholdRegistry binding. Accept plaintext values, never caller-supplied envelopes.
  */
-export function createProtectedFieldsWriter({ sealThresholdRecord, registry, fields }) {
+export function createProtectedFieldsWriter({ sealThresholdRecord = sdkSealThresholdRecord, registry, fields }) {
   if (typeof sealThresholdRecord !== "function" || typeof registry?.configuration !== "function" ||
     typeof registry?.register !== "function" || !Array.isArray(fields)) {
     throw new TypeError("Invalid protected fields configuration");

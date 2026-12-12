@@ -1,12 +1,23 @@
 # Tsuifuda for Drizzle
 
-Drizzle ORM (SQLite / Cloudflare D1) と Tsuifuda Passkey Vault をつなぐ開発中のアダプターです。問い合わせ管理なら、受付日と対応状況は普通の列に残し、氏名・連絡先を1つの暗号化列に保存します。SELECT やフィルターでは自動復号しません。
+Drizzle ORM (SQLite / Cloudflare D1) と Tsuifuda Passkey Vault をつなぐ開発中のアダプターです。問い合わせ管理なら、受付日と対応状況は普通の列に残し、氏名・連絡先を1つの暗号化列に保存します。SELECT やフィルターでは自動復号しません。保護する項目名の定義は、ブラウザでもそのまま使えます。
 
 ## 導入側で書くコード
 
+パッケージは開発中で、npmには未公開です。書き込み側には Drizzle ORM と対応する Tsuifuda SDK が必要です。
+
 1. Drizzle のスキーマに `protectedFieldsColumn("protected_details").notNull()` を追加する。
-2. **書き込みサーバー**で、SDK の `sealThresholdRecord`、非公開の `ThresholdRegistry` サービスバインディング、`defineProtectedFields` で定義した項目名を `createProtectedFieldsWriter` に渡す。同じ定義をブラウザでも読み込めます。
+2. **書き込みサーバー**で、保護する項目名と、初期設定済みの Relay の `ThresholdRegistry` サービスバインディングを渡す。暗号化にはインストール済みの SDK を使うので、暗号化関数を自分で渡す必要はありません。
 3. 新しいレコードIDを発行し、返った暗号文だけを保存する。
+
+Cloudflare Workers の場合は、**書き込みサーバー側だけ**に次のサービスバインディングを追加します。登録口はブラウザや公開APIに中継しません。Relayの初期設定は [導入手順](https://github.com/tsuifuda/relay/blob/main/docs/deployment.md) を参照してください。
+
+```toml
+[[services]]
+binding = "THRESHOLD_REGISTRY"
+service = "your-relay-worker"
+entrypoint = "ThresholdRegistry"
+```
 
 ```js
 import { createProtectedFieldsWriter, protectedFieldsColumn } from "@tsuifuda/drizzle";
@@ -24,7 +35,6 @@ const inquiries = sqliteTable("inquiries", {
 
 const seal = createProtectedFieldsWriter({
   fields,
-  sealThresholdRecord, // 対応するTsuifuda SDKの暗号化関数
   registry: env.THRESHOLD_REGISTRY, // 書き込みサーバーだけに設定
 });
 const id = crypto.randomUUID();
@@ -36,10 +46,10 @@ await db.insert(inquiries).values({
 一覧で返すのは必要な公開列だけです。詳細を開くときは、アプリの閲覧許可を確認してから、ブラウザでパスキーを使って開いたSDKセッションと、暗号文を `openProtectedFields`（`@tsuifuda/drizzle/browser`）に渡します。詳細を閉じるたびに画面から平文を取り除きます。デモでは認証済みのセッションを同じタブ内のメモリで最長5分だけ再利用します。時間切れ・手動ロック・再読み込みで終了し、閲覧するレコードごとに復号支援サービスへの確認は引き続き行います。
 
 - レコードIDは保存後に使い回しません。暗号文の登録とアプリDBの書き込みは別で、DB書き込み失敗後などの再試行には新しいIDが必要です。本番では孤立した登録の監視と扱いを決めてください。
-- 平文の取得・ログ・権限は導入先の責任です。暗号化した氏名での検索、既存DBの一括移行・編集、PostgreSQL/MySQL、SDKの正式配布はこの初版の範囲外です。
+- 平文の取得・ログ・権限は導入先の責任です。暗号化した氏名での検索、既存DBの一括移行・編集、PostgreSQL/MySQLはこの初版の範囲外です。閲覧権限を決める機能はこのアダプターには含みません。
 
 ## 動作確認
 
-`npm ci` のあと `npm test`。プラグイン単体のテストにSDKや復号支援サービスのチェックアウトは不要です。
+`npm ci` のあと `npm test`。SDKはnpmから入るため、別のチェックアウトは不要です。`npm run check:package` は配布用のアーカイブを一時プロジェクトにインストールし、実際のSDKで暗号化・Drizzle経由の保存・復号まで確認します。
 
 本物のSDKとD1を組み合わせた導入例は [紙日和の問い合わせ管理デモ](https://github.com/tsuifuda/demo) に移しました。デモアプリはパッケージの配布物に含まれません。

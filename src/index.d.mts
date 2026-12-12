@@ -13,7 +13,7 @@ export function protectedFieldsColumn<Name extends string = "">(name?: Name): SQ
   ConvertCustomConfig<Name, { data: ProtectedEnvelope; driverData: string }>
 >;
 export function createProtectedFieldsWriter<const Names extends readonly string[]>(options: {
-  sealThresholdRecord(publicKey: string, recordId: string, plaintext: string): Promise<ProtectedEnvelope>;
+  sealThresholdRecord?(publicKey: string, recordId: string, plaintext: string): Promise<ProtectedEnvelope>;
   registry: ProtectedRegistry;
   fields: Names;
 }): (recordId: string, values: Record<Names[number], string>) => Promise<ProtectedEnvelope>;
