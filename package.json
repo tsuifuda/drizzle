@@ -1,0 +1,37 @@
+{
+  "name": "@tsuifuda/drizzle",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "import": "./src/index.mjs"
+    },
+    "./browser": {
+      "types": "./src/browser.d.mts",
+      "import": "./src/browser.mjs"
+    },
+    "./fields": {
+      "types": "./src/fields.d.mts",
+      "import": "./src/fields.mjs"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "^0.45.4"
+  },
+  "devDependencies": {
+    "drizzle-orm": "0.45.4"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ]
+}
