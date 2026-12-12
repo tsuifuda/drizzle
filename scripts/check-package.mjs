@@ -12,7 +12,7 @@ try {
   const [packed] = JSON.parse(execFileSync(npm, ["pack", "--json", "--ignore-scripts", "--pack-destination", temp],
     { cwd: project, encoding: "utf8" }));
   assert.deepEqual(packed.files.map(file => file.path).sort(),
-    ["LICENSE", "README.md", "README.ja.md", "MIGRATION.md", "package.json", "src/envelope.mjs", ...["browser", "fields", "index", "migration"].flatMap(name =>
+    ["LICENSE", "README.md", "README.ja.md", "MIGRATION.md", "MIGRATION.ja.md", "package.json", "src/envelope.mjs", ...["browser", "fields", "index", "migration"].flatMap(name =>
       ["d.mts", "mjs"].map(ext => "src/" + name + "." + ext))].sort());
   await writeFile(join(temp, "package.json"), '{"name":"tsuifuda-drizzle-consumer","private":true,"type":"module"}\n');
   execFileSync(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund", "./" + packed.filename,
