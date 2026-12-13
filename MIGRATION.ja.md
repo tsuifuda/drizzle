@@ -128,6 +128,45 @@ tsuifuda-drizzle migration cutover --apply --config ./tsuifuda-migration.mjs \
 
 切り替え後、**旧列も定義に残したNULL不可版のスキーマ**で `migration draft-cleanup --config ./tsuifuda-migration.mjs` を実行すると、削除用の別案を生成します。適用はしません。旧列に必須制約があると暗号文だけの保存を始められない場合があるので、先に制約を緩めるか、確認済みの削除を適用します。開発者が旧列への依存、復号・編集、復元方法を確認し、切り替えとは別に適用します。
 
+## 暗号化を一括解除する
+
+一括解除すると、対象の値がDBの平文カラムに戻ります。導入先のテストデータで先に練習し、本番は復元可能なバックアップを取ります。改名と型変更は対象外です。1回の解除では、1テーブル・1保管庫・固定の対象項目を指定します。
+
+```sh
+tsuifuda-drizzle migration draft-unprotect --config ./tsuifuda-unprotect.mjs
+```
+
+1. 設定から `{ db, schema, protection, table, fields }` を公開して上のコマンドを実行します。復元先を追加するSQLの案を出すだけで、DBは変更しません。レビュー後に普段の方法で適用し、解除専用のDrizzle定義に復元先のカラムと `tsuifudaUnprotectReceipt: text("tsuifuda_unprotect_receipt")` を定義します。復元先は作業中はNULL可、真偽値なら `integer({ mode: "boolean" })` です。暗号文だけを書き込む通常の処理には、この解除専用の定義を使いません。
+2. `@tsuifuda/drizzle/unprotect` の `createUnprotectionHandler` を導入先アプリの管理者専用ルートに載せます。上の設定に加え、`origin` と `path`、保管庫の `publicKey`、作業ごとに固定の `campaign`、256ビット以上のHMAC-SHA-256鍵 `authKey`（sign・verify用）を渡します。この鍵は書き戻しの記録を検証するためのもので、復号鍵ではありません。作業中はサーバー側で同じ鍵を保持します。
+3. 毎回 `authorize` でアプリ管理者と認証済みの端末を確認し、サーバー側で確かめた `{ subject, deviceId }` を返します。リクエスト本文の自己申告を使いません。`scope(actor)` で対象のテナントや保管庫にDB検索を絞り、`authorizeRow` でも該当行を閲覧・変更できるか確認します。サーバーは復号前の値を知らないので、書き戻す平文は認可された担当者のブラウザを信頼します。公開ルートに置いたりRelayへDB権限を渡したりしません。
+4. 下記のウィジェットを載せます。クリックからパスキー認証を開始し、端末が復号、アプリサーバーが書き戻しを担当します。認証やブラウザが止まれば再認証して再開できます。パスキーや端末の復号用の鍵はサーバーへ送らず、環境変数にも入れません。
+
+```html
+<tsuifuda-unprotect class="unprotect"></tsuifuda-unprotect>
+```
+
+```js
+import { registerUnprotectWidget } from "@tsuifuda/drizzle/unprotect/widget";
+
+registerUnprotectWidget();
+await document.querySelector("tsuifuda-unprotect").configure({
+  endpoint: "/admin/tsuifuda-unprotect",
+  prepareUnlock: () => thresholdClient.prepareUnlock(approvedDevice),
+});
+```
+
+```css
+.unprotect { --tsuifuda-accent: #27656d; --tsuifuda-radius: 8px; }
+```
+
+ウィジェットは「未処理」「書き戻し済み」「要確認」の件数を分けて表示します。書き戻しの記録が有効な行は、復元値がNULLでも再実行の対象から外れます。未処理が0件なら書き戻しボタンは表示されません。実行中は処理の段階と件数を進捗バーに表示し、画面を開き直すとDBの状態をもとに残り件数を表示します。
+
+**全件を再照合**を有効にするには、`authorizeComparison(request, actor)` を設定し、導入先アプリがその担当者と端末に保存先の平文へのアクセスを許可する場合にだけ `true` を返します。必要に応じてアプリ側で再認証済みの管理セッションを要求してください。既定では無効です。照合は送信した値とDBの値が一致するかを返すため、ウィジェットの端末内認証だけをサーバー側の認可に使いません。有効にすると、ウィジェットは改めてパスキーで認証し、書き戻し済みも含めて対象の全行を復号して、型を保ったまま保存先の値と照合します。一致・不一致の件数を表示し、値や書き戻しの記録は変更しません。照合する値はアプリサーバーへ送るため、このルートではリクエスト本文をログに残さないでください。中断後の再照合は最初からです。値が一致しても、記録のない行は書き戻し済みになりません。不一致は開発者が原因を確認してください。強制上書きは行いません。仕上げの確認は、対象に書き込む処理を止めた状態で行います。
+
+仕上げの前には、復号済みの値を古くする旧書き込みを止め、再確認します。元の暗号文が変わった行、既存の平文が食い違う行、権限がない行、型が合わない行では上書きせず止まります。値がNULLの行も書き戻しの記録で確認します。通信が切れた場合は最後の更新が失敗したと決めつけず、再認証して続きから確認します。競合の原因が不明なまま記録や値を消さないでください。
+
+完了表示は書き戻しと照合が済んだことを示します。アプリの読み書きを切り替えたり、暗号文や記録を削除したりはしません。結果を導入先の開発者が確認し、制約の仕上げと切り替え、後片づけは別に適用します。作業後は専用ルートを無効にしてください。初版は同梱ウィジェット用で、独自画面向けの操作APIは公開しません。
+
 ## SQLite・Cloudflare D1での組み込み例
 
 `inquiries.id` は変更しないASCIIテキストのキーで、SQLiteの既定のBINARY照合順序を使う前提です。`registry` には書き込みサーバー専用の接続を渡し、テーブルには `protectedColumns({ nullable: true })` を使います。カーソルはジョブごとに保存し、トランザクションとデプロイは導入先のアプリで管理します。

@@ -23,12 +23,21 @@
     "./migration": {
       "types": "./src/migration.d.mts",
       "import": "./src/migration.mjs"
+    },
+    "./unprotect": {
+      "types": "./src/unprotect.d.mts",
+      "import": "./src/unprotect.mjs"
+    },
+    "./unprotect/widget": {
+      "types": "./src/unprotect-widget.d.mts",
+      "import": "./src/unprotect-widget.mjs"
     }
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "check:package": "node scripts/check-package.mjs",
-    "typecheck": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext test/types.test.mts"
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext test/types.test.mts",
+    "test:unprotect:browser": "node test/unprotect-chrome.mjs"
   },
   "peerDependencies": {
     "@tsuifuda/sdk": "^0.2.0-beta.1",
@@ -39,7 +48,8 @@
     "@tsuifuda/sdk": "0.2.0-beta.1",
     "drizzle-kit": "0.31.11",
     "drizzle-orm": "0.45.4",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "esbuild": "0.25.12"
   },
   "files": [
     "LICENSE",
@@ -60,7 +70,11 @@
     "bin/tsuifuda-drizzle.mjs",
     "src/cutover.mjs",
     "src/cutover-runtime.mjs",
-    "bin/cutover-command.mjs"
+    "bin/cutover-command.mjs",
+    "src/unprotect.mjs",
+    "src/unprotect.d.mts",
+    "src/unprotect-widget.mjs",
+    "src/unprotect-widget.d.mts"
   ],
   "bin": {
     "tsuifuda-drizzle": "./bin/tsuifuda-drizzle.mjs"

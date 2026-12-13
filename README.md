@@ -126,6 +126,10 @@ If the old columns must remain usable during testing, explicitly enable [tempora
 
 Follow the [staged migration guide](MIGRATION.md) for existing apps. It covers adding storage, backfilling, rehearsing locally, reviewing and applying the cutover separately, and preparing a separate plaintext cleanup. The plugin never removes old columns automatically.
 
+## Remove encryption
+
+Stop protecting selected fields using the [bulk unprotection guide](MIGRATION.md#bulk-unprotection). The optional admin widget requires an authorized device and prepares plaintext copies without removing ciphertext or changing the application automatically.
+
 ## Test it locally
 
 Run `npm ci`, then `npm test` and `npm run typecheck`. The tests use the SDK from npm, so a separate SDK checkout is not required. `npm run check:package` installs the packaged adapter into a temporary project and verifies encryption, database storage through Drizzle, and decryption using the published SDK.

@@ -128,6 +128,45 @@ Use the app's existing fixtures and a test passkey. For each protected table, pa
 
 After cutting over, keep old columns declared while generating `migration draft-cleanup --config ./tsuifuda-migration.mjs` against the strict storage schema. It prepares a second, destructive proposal but cannot run it. Review code and database dependencies, restore procedures, and the proposed column list. If a legacy column still requires a value at insert time, remove that requirement or safely remove the column before switching off mirroring. The developer authorizes and applies cleanup separately.
 
+## Bulk unprotection
+
+Unprotection writes plaintext back into database columns. Test with your app's fixtures and take a restorable backup before production. Rename and type conversion are unsupported. Use one table, vault and fixed list of fields per campaign.
+
+```sh
+tsuifuda-drizzle migration draft-unprotect --config ./tsuifuda-unprotect.mjs
+```
+
+1. Export `{ db, schema, protection, table, fields }` in the draft config. The command prints a review-only JSON proposal and does not apply it. After review, add the destination columns through your usual migration process. In a restoration-only Drizzle schema, declare those columns with their original logical types (nullable during the migration) and `tsuifudaUnprotectReceipt: text("tsuifuda_unprotect_receipt")`. For booleans use `integer({ mode: "boolean" })`. Do not reuse this schema for ordinary encrypted-only writes.
+2. Mount `createUnprotectionHandler` from `@tsuifuda/drizzle/unprotect` on the app's existing admin-only route. In addition to the settings above, pass `origin`, matching `path`, the vault's `publicKey`, a stable unique `campaign` and an `authKey` (HMAC-SHA-256 of at least 256 bits with sign and verify usage). This app-held key verifies receipts, not ciphertext. Keep it stable and server-side until you finish.
+3. Supply `authorize` and `authorizeRow`. On every request, verify the authenticated admin and allowed device; return trusted opaque `{ subject, deviceId }` identifiers or deny. Never trust request JSON for identity. Restrict `scope(actor)` to the intended authorized vault or tenant and recheck the operator's access to each record. The application server trusts the authorized operator's browser to submit the decrypted values; it cannot independently prove plaintext equality. Do not mount this route publicly or give Relay application DB access.
+4. Mount the component below with your existing SDK. The widget opens a passkey session from the click, decrypts in batches and checks the persisted values. The passkey and the device-side key stay on the device; neither is passed as an environment variable. An expired session or interrupted browser pauses decryption; reauthenticate to resume.
+
+```html
+<tsuifuda-unprotect class="unprotect"></tsuifuda-unprotect>
+```
+
+```js
+import { registerUnprotectWidget } from "@tsuifuda/drizzle/unprotect/widget";
+
+registerUnprotectWidget();
+await document.querySelector("tsuifuda-unprotect").configure({
+  endpoint: "/admin/tsuifuda-unprotect",
+  prepareUnlock: () => thresholdClient.prepareUnlock(approvedDevice),
+});
+```
+
+```css
+.unprotect { --tsuifuda-accent: #27656d; --tsuifuda-radius: 8px; }
+```
+
+The widget shows pending, written-back and needs-review counts. A valid write-back receipt keeps a row out of future writes, including successfully restored NULLs. When there are no pending rows, there is no write-back button. During a run, the progress bar shows the current stage and row count; reconnecting refreshes the counts from the database.
+
+To enable **Recheck all records**, provide `authorizeComparison(request, actor)` and return `true` only when your app explicitly permits that operator and device to access the destination plaintext. Use a recently reauthenticated admin session where your app requires one. This control is disabled by default: a comparison reveals whether a submitted value equals stored plaintext, and the browser’s local passkey prompt is not server-side authentication. Once enabled, the widget uses a fresh passkey session to decrypt every scoped row, including completed rows, and compare the original typed values with the destination columns. It reports matches and differences without writing values or updating receipts. The app server receives the decrypted values for comparison; do not log request bodies on this route. Pausing a recheck means the next one starts from the beginning. A matching row without a receipt is not marked as written back. Resolve any differences yourself; there is no force-overwrite button. Run checks while overlapping writers are stopped if you need a stable pre-cutover result.
+
+Before final cutover, stop scoped writers that could leave ciphertext and the restored values out of sync, and rerun the check. A changed record, differing non-NULL existing value, authorization failure or type mismatch stops the operation instead of overwriting that record. A restored NULL can be successful; the receipt records completion separately. If a request disconnects, recheck before retrying instead of assuming the write failed. Investigate conflicts before clearing receipts or values.
+
+A successful check leaves the application on ciphertext. The application owner reviews results and independently approves the change to read and write plaintext, any final constraints, and the later removal of ciphertext or receipts. Disable the temporary admin route when done. The bundled handler supports the widget; no public operation API is provided in this version.
+
 ## SQLite / D1 adapter example
 
 This example assumes `inquiries.id` is an immutable ASCII text key with SQLite's default BINARY collation, and `registry` is a private registry binding. The table uses `protectedColumns({ nullable: true })`. Keep the cursor per job. Own transaction and deployment details in the integrating app.

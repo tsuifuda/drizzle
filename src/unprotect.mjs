@@ -1,0 +1,255 @@
+import { and, eq, getTableColumns, getTableName, gt, is, isNull, or, sql } from "drizzle-orm";
+import { SQLiteTable } from "drizzle-orm/sqlite-core";
+import { defineProtectedFields, defineProtection, valueMatchesField } from "./fields.mjs";
+import { fieldFormat, parseProtectedPayload } from "./envelope.mjs";
+import { columnType, compatibleProtectedStorage, inspectPhysicalTable, invalidColumnValue,
+  keyMatch, physicalProtectedStorageMatches, rowKeys, sameColumnValue, validKeyValue } from "./sqlite-schema.mjs";
+
+const receipt = "tsuifudaUnprotectReceipt";
+const receiptSql = "tsuifuda_unprotect_receipt";
+const maxBody = 1024 * 1024;
+const identifier = /^[a-zA-Z0-9_.-]{1,128}$/;
+const keyId = value => typeof value === "string" && identifier.test(value);
+const quote = name => '"' + name.replaceAll('"', '""') + '"';
+const findColumn = (schema, name) => schema.find(col => col.name === name);
+const sqlType = spec => spec.type === "text" ? "TEXT" : "INTEGER";
+const sameBytes = (column, value) => value === null ? isNull(column) :
+  sql`cast(${column} as blob) = cast(${value} as blob)`;
+class RestoreError extends Error {
+  constructor(code, status) { super(code); this.code = code; this.status = status; }
+}
+const fail = (code, status = 409) => new RestoreError(code,status);
+const encode = data => new TextEncoder().encode(JSON.stringify(data));
+const hex = data => Array.from(new Uint8Array(data), n => n.toString(16).padStart(2, "0")).join("");
+const unhex = value => Uint8Array.from(value.match(/../g), pair => parseInt(pair, 16));
+
+function selection({ schema, protection, table: name, fields }) {
+  const spec = defineProtection(protection)[name];
+  if (!spec || !Array.isArray(fields)) throw new TypeError("Unknown restoration scope");
+  const requested = [...defineProtectedFields(...fields)].sort();
+  if (requested.some(field => field === receipt || !Object.hasOwn(spec, field))) throw new TypeError("Unknown restoration field");
+  const tables = [...new Set(Object.values(schema ?? {}))].filter(value => is(value, SQLiteTable) && getTableName(value) === name);
+  if (tables.length !== 1) throw new TypeError("Unknown restoration table");
+  const [table] = tables, columns = getTableColumns(table), keys = rowKeys(table, columns);
+  if (!compatibleProtectedStorage(columns) || !keys.length || keys.some(({ key, column }) =>
+    !["string", "integer"].includes(columnType(column)) || requested.includes(key)) ||
+    requested.some(field => ["protectedDetails", "protectedRecordId"].includes(field))) {
+    throw new TypeError("Unsupported restoration table or primary key");
+  }
+  return { name, table, columns, keys, spec, requested };
+}
+
+const keysNames = ({keys}) => keys.map(({column}) => column.name);
+
+async function inspect(db, selected) {
+  const {name, columns, keys} = selected, actual = await inspectPhysicalTable(db, name);
+  const primary = actual.filter(col => Number(col.primary) > 0);
+  if (!physicalProtectedStorageMatches(actual, columns) || primary.length !== keys.length ||
+      keys.some(({column}) => !primary.some(col => col.name === column.name))) throw fail("schema-mismatch");
+  return actual;
+}
+
+/** Read-only draft. No column, data, role, or protection configuration is changed. */
+export async function draftUnprotection(settings) {
+  const selected = selection(settings), actual = await inspect(settings.db, selected);
+  const { name, columns, requested, spec } = selected;
+  const statements = [], existing = [], targets = [];
+  for (const field of requested) {
+    // Existing Drizzle aliases are retained. New columns use the configured field name.
+    const col = columns[field], physical = col?.name ?? field;
+    if ([receiptSql, columns.protectedRecordId.name, columns.protectedDetails.name, ...keysNames(selected)]
+        .some(name => name.toLowerCase() === physical.toLowerCase()) ||
+        targets.some(target => target.column.toLowerCase() === physical.toLowerCase())) {
+      throw fail("schema-mismatch");
+    }
+    const target = findColumn(actual, physical);
+    if (target && (!col || (spec[field].type === "text" ? "string" : spec[field].type) !== columnType(col) ||
+        target.type?.toUpperCase() !== sqlType(spec[field]) || Number(target.required) !== Number(col.notNull) ||
+        (spec[field].nullable && col.notNull))) throw fail("schema-mismatch");
+    if (target) existing.push(field);
+    else statements.push("ALTER TABLE " + quote(name) + " ADD COLUMN " + quote(physical) + " " + sqlType(spec[field]) + ";");
+    targets.push({ field, column: physical, type: spec[field].type, nullable: spec[field].nullable });
+  }
+  const marker = findColumn(actual, receiptSql);
+  if (!marker) statements.push("ALTER TABLE " + quote(name) + " ADD COLUMN " + quote(receiptSql) + " TEXT;");
+  else if (marker.type?.toUpperCase() !== "TEXT" || Number(marker.required)) throw fail("schema-mismatch");
+  return { table: name, targets, existing, statements };
+}
+
+async function jsonBody(request) {
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json") ||
+      Number(request.headers.get("content-length")) > maxBody || !request.body) throw fail("bad-request",400);
+  const reader = request.body.getReader();
+  let text = "", size = 0;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    for (;;) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      if ((size += value.byteLength) > maxBody) throw fail("bad-request",400);
+      text += decoder.decode(value,{stream:true});
+    }
+    const body = JSON.parse(text + decoder.decode());
+    if (!body || Object.getPrototypeOf(body) !== Object.prototype) throw fail("bad-request",400);
+    return body;
+  } catch { await reader.cancel().catch(() => {}); throw fail("bad-request",400); }
+}
+
+const response = (body, status=200) => new Response(JSON.stringify(body), {
+  status, headers: { "content-type":"application/json; charset=utf-8", "cache-control":"no-store",
+    "x-content-type-options":"nosniff", "cross-origin-resource-policy":"same-origin" },
+});
+
+/** Mount only on an existing authenticated admin route. No CORS and no public operation API. */
+export function createUnprotectionHandler(settings) {
+  const { db, authorize, authorizeRow, authorizeComparison, scope, publicKey, origin, authKey, campaign } = settings;
+  const selected = selection(settings), {table, columns, keys, spec, requested, name} = selected;
+  const url = new URL(origin);
+  const path = settings.path ?? "/admin/tsuifuda-unprotect";
+  if (typeof authorize !== "function" || typeof authorizeRow !== "function" || typeof scope !== "function" ||
+      (authorizeComparison !== undefined && typeof authorizeComparison !== "function") ||
+      typeof db?.select !== "function" || typeof db?.update !== "function" || !keyId(campaign) ||
+      !/^04[a-f0-9]{128}$/.test(publicKey ?? "") || authKey?.algorithm?.name !== "HMAC" || authKey.algorithm.hash?.name !== "SHA-256" ||
+      authKey.algorithm.length < 256 ||
+      !authKey.usages.includes("sign") || !authKey.usages.includes("verify") ||
+      origin !== url.origin || (url.protocol !== "https:" && !["localhost","127.0.0.1","[::1]"].includes(url.hostname))) {
+    throw new TypeError("Invalid restoration configuration");
+  }
+  const destinations = Object.fromEntries(requested.map(field => [field, columns[field]]));
+  const marker = columns[receipt];
+  if (columnType(marker) !== "string" || marker.name !== receiptSql || marker.notNull ||
+      requested.some(field => {
+        const col = destinations[field];
+        return !col || (spec[field].type === "text" ? "string" : spec[field].type) !== columnType(col) ||
+          (spec[field].nullable && col.notNull) ||
+          col === columns.protectedDetails || col === columns.protectedRecordId || col === marker;
+      })) throw new TypeError("Prepare destination and receipt columns in the restoration schema first");
+
+  const keyColumns = Object.fromEntries(keys.map(({key,column}) => [key,column]));
+  const idColumn = columns.protectedRecordId, bodyColumn = columns.protectedDetails;
+  const rawInvalid = or(...Object.values(destinations).map(column => invalidColumnValue(column)));
+  const readSelection = { ids: keyColumns, id: idColumn, raw: sql`${bodyColumn}`, marker,
+    plain: destinations, invalid: sql`case when ${rawInvalid} then 1 else 0 end` };
+  const definition = requested.map(field => [field, spec[field].type, spec[field].nullable]);
+  const stableKeys = ids => keys.map(({key}) => ids[key]);
+  const validKeys = ids => ids && typeof ids === "object" && Object.keys(ids).length === keys.length &&
+    keys.every(({key,column}) => Object.hasOwn(ids,key) && validKeyValue(column, ids[key]));
+  const prepared = async () => {
+    const actual = await inspect(db, selected);
+    for (const col of [marker, ...Object.values(destinations)]) {
+      const type = columnType(col) === "string" ? "TEXT" : "INTEGER";
+      const info = findColumn(actual,col.name);
+      if (!info || info.type?.toUpperCase() !== type || Number(info.required) !== Number(col.notNull)) throw fail("schema-mismatch");
+    }
+  };
+  const sign = async sequence => hex(await crypto.subtle.sign("HMAC", authKey, encode(sequence)));
+  const signed = (kind,row) => [kind, name, campaign, publicKey, definition, stableKeys(row.ids), row.id, row.raw];
+  const ticketFor = (row,actor,expires,mode) => [...signed(mode === "compare" ? "compare-ticket-v1" : "ticket-v1",row), actor.subject, actor.deviceId, expires,
+    requested.map(field => row.plain[field])];
+  const receiptFor = (row,values) => sign([...signed("receipt-v1",row), requested.map(field => values[field])]);
+  async function ensureRow(request, actor, row) {
+    if (!validKeys(row.ids) || !await authorizeRow(request, { actor, table:name, ids:row.ids, recordId:row.id })) {
+      throw fail("forbidden",403);
+    }
+    if (!keyId(row.id) || typeof row.raw !== "string" || row.invalid) throw fail("invalid-row");
+  }
+  async function currentStatus(row) {
+    if (row.marker === null) return "pending";
+    if (row.marker === await receiptFor(row,row.plain)) return "done";
+    return "review";
+  }
+  function envelopeFor(row) {
+    let payload;
+    try { payload = parseProtectedPayload(JSON.parse(row.raw)); } catch { throw fail("invalid-row"); }
+    if (payload.format !== fieldFormat) return payload;
+    const entries = requested.filter(field => Object.hasOwn(payload.fields, field)).map(field => [field,payload.fields[field]]);
+    if (entries.length !== requested.length && !payload.legacy) throw fail("invalid-row");
+    if (!entries.length) return payload.legacy;
+    return {format:fieldFormat,fields:Object.fromEntries(entries),...(entries.length < requested.length ? {legacy:payload.legacy} : {})};
+  }
+  async function one(request, actor, filter, input) {
+    if (!validKeys(input.ids) || !Number.isSafeInteger(input.expires) || input.expires < Date.now() ||
+        input.expires > Date.now()+180000 || typeof input.ticket !== "string" || !/^[a-f0-9]{64}$/.test(input.ticket) ||
+        !input.values || Object.getPrototypeOf(input.values) !== Object.prototype ||
+        Object.keys(input.values).length !== requested.length ||
+        requested.some(field => !Object.hasOwn(input.values,field) || !valueMatchesField(spec[field],input.values[field]))) {
+      throw fail("bad-request",400);
+    }
+    const match = and(filter,keyMatch(keys,input.ids));
+    const [row] = await db.select(readSelection).from(table).where(match).limit(1);
+    if (!row) throw fail("conflict");
+    await ensureRow(request,actor,row);
+    const comparison = input.action === "compare";
+    if (!comparison) {
+      const status = await currentStatus(row);
+      if (status === "done") throw fail("already-processed");
+      if (status === "review") throw fail("conflict");
+    }
+    const validTicket = await crypto.subtle.verify("HMAC",authKey,unhex(input.ticket),
+      encode(ticketFor(row,actor,input.expires,input.action)));
+    if (!validTicket) throw fail("conflict");
+    if (comparison) return {state:requested.every(field => Object.is(row.plain[field],input.values[field])) ? "match" : "different"};
+    if (requested.some(field => row.plain[field] !== null && !Object.is(row.plain[field],input.values[field]))) throw fail("conflict");
+    const copy = Object.fromEntries(requested.map(field => [field,input.values[field]]));
+    const tagged = await receiptFor(row,copy);
+    const onlyOne = sql`(${db.select({n:sql`count(*)`}).from(table).where(match)}) = 1`;
+    const changed = await db.update(table).set({ ...copy, [receipt]:tagged })
+      .where(and(match,onlyOne,sameBytes(idColumn,row.id),sameBytes(bodyColumn,row.raw),isNull(marker),
+        ...requested.map(field => sameColumnValue(destinations[field],row.plain[field]))))
+      .returning({marker,plain:destinations});
+    if (changed.length !== 1 || changed[0].marker !== tagged ||
+        requested.some(field => !Object.is(changed[0].plain[field],copy[field]))) throw fail("conflict");
+    return {state:"done"};
+  }
+  return async function handle(request) {
+    try {
+      const requestUrl = new URL(request.url);
+      if (requestUrl.origin !== origin || requestUrl.pathname !== path || request.method !== "POST" ||
+          request.headers.get("origin") !== origin) throw fail("forbidden",403);
+      const input = await jsonBody(request);
+      if (!["preview","next","write","audit","recheck","compare"].includes(input.action)) throw fail("bad-request",400);
+      // The host verifies existing admin permissions AND the active device. Never trust a device ID from body.
+      const actor = await authorize(request,{action:input.action,table:name,fields:[...requested]});
+      if (!actor || !keyId(actor.subject) || !keyId(actor.deviceId)) throw fail("forbidden",403);
+      // A comparison is a plaintext equality check. The host must explicitly authorize that access.
+      let canCompare;
+      if (["preview","recheck","compare"].includes(input.action)) {
+        canCompare = typeof authorizeComparison === "function" && await authorizeComparison(request,actor) === true;
+        if (!canCompare && input.action !== "preview") throw fail("forbidden",403);
+      }
+      const filter = scope(actor);
+      if (!filter || typeof filter.getSQL !== "function") throw fail("forbidden",403);
+      await prepared();
+      if (input.action === "write" || input.action === "compare") return response(await one(request,actor,filter,input));
+      const cursor = input.cursor ?? null;
+      if (cursor !== null && !validKeys(cursor)) throw fail("bad-request",400);
+      const after = cursor === null ? undefined : or(...keys.map(({key,column},index) =>
+        and(...keys.slice(0,index).map(part => eq(part.column,cursor[part.key])),gt(column,cursor[key]))));
+      const preview = input.action === "preview", recheck = input.action === "recheck";
+      const limit = preview ? 25 : 5;
+      const rows = await db.select(readSelection).from(table).where(and(filter,after))
+        .orderBy(...keys.map(part => part.column)).limit(limit);
+      const jobs = [];
+      const counts = {pending:0,done:0,review:0};
+      for (const row of rows) {
+        await ensureRow(request,actor,row);
+        if (!recheck) {
+          const status = await currentStatus(row);
+          counts[status]++;
+          if (preview) continue;
+          if (status === "review") throw fail("conflict");
+          if (status === "done" || input.action === "audit") continue;
+        }
+        const expires = Date.now()+120000;
+        jobs.push({ids:row.ids,recordId:row.id,envelope:envelopeFor(row),expires,
+          ticket:await sign(ticketFor(row,actor,expires,recheck ? "compare" : "write"))});
+      }
+      const nextCursor = rows.length === limit ? rows.at(-1).ids : null;
+      if (preview) return response({table:name,fields:requested,...counts,canCompare,cursor:nextCursor});
+      return response({scanned:rows.length,pending:counts.pending,rows:jobs,
+        publicKey:input.action === "next" || recheck ? publicKey : undefined,cursor:nextCursor});
+    } catch (error) {
+      return error instanceof RestoreError ? response({error:error.code},error.status) : response({error:"operation-failed"},500);
+    }
+  };
+}

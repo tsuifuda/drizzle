@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { eq } from "drizzle-orm";
+import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { drizzle } from "drizzle-orm/sqlite-proxy";
+import { createProtectedPayloadWriter, protectedColumns } from "@tsuifuda/drizzle";
+import { openProtectedFields } from "@tsuifuda/drizzle/browser";
+import { createUnprotectionHandler, draftUnprotection } from "@tsuifuda/drizzle/unprotect";
+import { combineThresholdPublicShares,createThresholdShare,makeThresholdContribution,openThresholdRecord } from "@tsuifuda/sdk/threshold";
+
+test("approved terminal restores selected fields in batches without replacing conflicting data or touching ciphertext", async () => {
+  const origin="https://local.example.invalid", endpoint=origin+"/admin/tsuifuda-unprotect", dbRaw=new DatabaseSync(":memory:");
+  try {
+    dbRaw.exec("CREATE TABLE contacts (tenant TEXT NOT NULL, id INTEGER NOT NULL, protected_record_id TEXT NOT NULL, protected_details TEXT NOT NULL, PRIMARY KEY (tenant,id))");
+    const db=drizzle(async (query,params,method) => {
+      const stmt=dbRaw.prepare(query);
+      if (method==="run") {stmt.run(...params);return {rows:[]};}
+      return {rows:stmt.all(...params).map(row=>Object.values(row))};
+    });
+    const base={tenant:text().notNull(),id:integer().notNull(),...protectedColumns({nullable:false})};
+    const make=columns=>sqliteTable("contacts",columns,t=>[primaryKey({columns:[t.tenant,t.id]})]);
+    const encrypted=make(base);
+    const protection={contacts:{email:{type:"text",nullable:true},score:{type:"integer",nullable:false},notes:{type:"text",nullable:false}}};
+    const draft=await draftUnprotection({db,schema:{encrypted},protection,table:"contacts",fields:["email","score"]});
+    assert.deepEqual(draft.statements,[
+      'ALTER TABLE "contacts" ADD COLUMN "email" TEXT;',
+      'ALTER TABLE "contacts" ADD COLUMN "score" INTEGER;',
+      'ALTER TABLE "contacts" ADD COLUMN "tsuifuda_unprotect_receipt" TEXT;',
+    ]);
+    assert.equal(dbRaw.prepare("SELECT count(*) AS n FROM pragma_table_info('contacts')").get().n,4);
+    for(const sql of draft.statements) dbRaw.exec(sql);
+    const contacts=make({...base,email:text(),score:integer(),tsuifudaUnprotectReceipt:text("tsuifuda_unprotect_receipt")});
+    const first=createThresholdShare(),second=createThresholdShare();
+    const publicKey=combineThresholdPublicShares(first.publicShare,second.publicShare), permitted=new Map();
+    const seal=createProtectedPayloadWriter({fields:["email","score","notes"],registry:{
+      configuration:async()=>({vaultId:"tenant-test",publicKey}),register:async x=>{permitted.set(x.recordId,x.enc);return true;},
+    }});
+    const insert=dbRaw.prepare("INSERT INTO contacts (tenant,id,protected_record_id,protected_details) VALUES(?,?,?,?)");
+    for(let i=1;i<=7;i++){
+      const id="fixture-"+i;
+      insert.run(i===7?"B":"A",i,id,JSON.stringify(await seal(id,{email:i===1?null:i===2?"":"fixture@example.invalid",score:i,notes:"not selected"})));
+    }
+    const before=dbRaw.prepare("SELECT protected_details FROM contacts ORDER BY id").all();
+    const authKey=await crypto.subtle.generateKey({name:"HMAC",hash:"SHA-256",length:256},false,["sign","verify"]);
+    let device="test-device", allowRow=true, allowCompare=true;
+    const handle=createUnprotectionHandler({db,schema:{contacts},protection,table:"contacts",fields:["email","score"],
+      authKey,campaign:"local-restore",publicKey,origin,
+      authorize:request=>request.headers.get("x-fixture-admin")==="yes"?{subject:"test-admin",deviceId:device}:null,
+      authorizeComparison:()=>allowCompare,
+      authorizeRow:(_request,{ids})=>allowRow&&ids.tenant==="A",
+      scope:()=>eq(contacts.tenant,"A"),
+    });
+    const run=async (input,opts={})=>{
+      const output=await handle(new Request(endpoint,{method:"POST",headers:{origin:opts.origin??origin,"content-type":"application/json",
+        "x-fixture-admin":opts.admin??"yes"},body:JSON.stringify(input)}));
+      assert.equal(output.headers.get("cache-control"),"no-store");
+      return {status:output.status,...await output.json()};
+    };
+    assert.equal((await run({action:"preview"},{admin:"no"})).status,403);
+    assert.equal((await run({action:"preview"},{origin:"https://other.invalid"})).status,403);
+    const expectPreview=async(pending,done,review)=>{
+      const preview=await run({action:"preview"});
+      assert.deepEqual(preview,{status:200,table:"contacts",fields:["email","score"],pending,done,review,canCompare:true,cursor:null});
+    };
+    await expectPreview(6,0,0);
+    const initial=await run({action:"next"});
+    assert.equal(initial.status,200);
+    assert.equal(initial.rows.length,5);
+    assert.deepEqual(Object.keys(initial.rows[0].envelope.fields),["email","score"]);
+    assert.doesNotMatch(JSON.stringify(initial),/not selected|fixture@example.invalid/);
+    const realSession={open:(key,id,envelope)=>{
+      assert.equal(permitted.get(id),envelope.enc);
+      return openThresholdRecord(key,id,envelope,first.secret,makeThresholdContribution(second.secret,envelope.enc));
+    }};
+    const toWrite=async job=>({action:"write",ids:job.ids,ticket:job.ticket,expires:job.expires,
+      values:await openProtectedFields(realSession,{publicKey,recordId:job.recordId,envelope:job.envelope},["email","score"])});
+    const NULL=await toWrite(initial.rows[0]);
+    device="other-device";assert.equal((await run(NULL)).error,"conflict");device="test-device";
+    allowRow=false;assert.equal((await run(NULL)).status,403);allowRow=true;
+    assert.equal((await run({...NULL,values:{email:null,score:"1"}})).status,400);
+    assert.equal((await run(NULL)).state,"done");
+    assert.equal(dbRaw.prepare("SELECT email,score FROM contacts WHERE tenant='A' AND id=1").get().email,null);
+    assert.equal((await run(NULL)).error,"already-processed");
+    await expectPreview(5,1,0);
+    const restarted=await run({action:"next"});
+    assert.equal(restarted.rows.length,4);
+    const stale=await toWrite(restarted.rows[0]);
+    dbRaw.exec("UPDATE contacts SET email='different' WHERE tenant='A' AND id=2");
+    assert.equal((await run(stale)).error,"conflict");
+    const conflict=await run({action:"next"});
+    assert.equal((await run(await toWrite(conflict.rows[0]))).error,"conflict");
+    dbRaw.exec("UPDATE contacts SET email=NULL WHERE tenant='A' AND id=2");
+    for(const job of restarted.rows) assert.equal((await run(await toWrite(job))).state,"done");
+    assert.equal(dbRaw.prepare("SELECT email FROM contacts WHERE tenant='A' AND id=2").get().email,"");
+    const tail=await run({action:"next",cursor:restarted.cursor});
+    assert.equal(tail.rows.length,1);
+    assert.equal((await run(await toWrite(tail.rows[0]))).state,"done");
+    const audit=await run({action:"audit"});
+    assert.deepEqual(audit.rows,[]);assert.equal(audit.pending,0);
+    assert.equal((await run({action:"audit",cursor:audit.cursor})).pending,0);
+    assert.deepEqual(dbRaw.prepare("SELECT protected_details FROM contacts ORDER BY id").all(),before);
+    assert.equal(dbRaw.prepare("SELECT score FROM contacts WHERE tenant='B'").get().score,null);
+    await expectPreview(0,6,0);
+    assert.deepEqual((await run({action:"next"})).rows,[]);
+    dbRaw.exec("UPDATE contacts SET score=900 WHERE tenant='A' AND id=1");
+    await expectPreview(0,5,1);
+    assert.equal((await run({action:"audit"})).error,"conflict");
+
+    const snapshot=dbRaw.prepare("SELECT * FROM contacts ORDER BY id").all();
+    const compare=job=>toWrite(job).then(request=>({...request,action:"compare"}));
+    assert.equal((await run({action:"recheck"},{admin:"no"})).status,403);
+    assert.equal((await run({action:"recheck"},{origin:"https://other.invalid"})).status,403);
+    allowRow=false;
+    assert.equal((await run({action:"recheck"})).status,403);
+    assert.equal((await run({action:"preview"})).status,403);
+    allowRow=true;
+    allowCompare=false;
+    assert.equal((await run({action:"preview"})).canCompare,false);
+    assert.equal((await run({action:"recheck"})).status,403);
+    allowCompare=true;
+    const firstPage=await run({action:"recheck"});
+    assert.equal(firstPage.rows.length,5);
+    assert.doesNotMatch(JSON.stringify(firstPage),/not selected|fixture@example.invalid|"plain"/);
+    const mismatch=await compare(firstPage.rows[0]);
+    assert.equal((await run(mismatch)).state,"different");
+    allowCompare=false;assert.equal((await run(mismatch)).status,403);allowCompare=true;
+    dbRaw.exec("UPDATE contacts SET score=901 WHERE tenant='A' AND id=1");
+    assert.equal((await run(mismatch)).error,"conflict");
+    dbRaw.exec("UPDATE contacts SET score=900 WHERE tenant='A' AND id=1");
+    assert.equal((await run({...mismatch,action:"write"})).error,"conflict");
+    assert.equal((await run({...NULL,action:"compare"})).error,"conflict");
+    device="other-device";assert.equal((await run(mismatch)).error,"conflict");device="test-device";
+    allowRow=false;assert.equal((await run(mismatch)).status,403);allowRow=true;
+    for (const job of firstPage.rows.slice(1)) assert.equal((await run(await compare(job))).state,"match");
+    const lastPage=await run({action:"recheck",cursor:firstPage.cursor});
+    assert.equal(lastPage.rows.length,1);
+    assert.equal((await run(await compare(lastPage.rows[0]))).state,"match");
+    assert.deepEqual(dbRaw.prepare("SELECT * FROM contacts ORDER BY id").all(),snapshot);
+
+    // A read ticket must not authorize a write even when the row is pending.
+    for (let i=8;i<=28;i++) insert.run("A",i,"fixture-2",snapshot[1].protected_details);
+    const statusPage=await run({action:"preview"});
+    assert.equal(statusPage.pending+statusPage.done+statusPage.review,25);
+    const statusTail=await run({action:"preview",cursor:statusPage.cursor});
+    assert.deepEqual([statusTail.pending,statusTail.done,statusTail.review,statusTail.cursor],[2,0,0,null]);
+    const pendingPage=await run({action:"recheck",cursor:{tenant:"A",id:7}});
+    const pendingCheck=await compare(pendingPage.rows[0]);
+    assert.equal((await run(pendingCheck)).state,"different");
+    assert.equal((await run({...pendingCheck,action:"write"})).error,"conflict");
+    assert.equal(dbRaw.prepare("SELECT score FROM contacts WHERE id=8").get().score,null);
+  } finally { dbRaw.close(); }
+});
