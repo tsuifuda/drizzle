@@ -61,3 +61,55 @@ export function createProtectedRowReader(fields, {
     },
   });
 }
+
+/** Local test helper. Only aggregate results are returned; the caller owns the test session and fixtures. */
+export async function compareMigrationRows({ before, after, fields, keyOf, open, maxRows = 50000 }) {
+  const names = defineProtectedFields(...fields);
+  if (typeof keyOf !== "function" || typeof open !== "function" || !Number.isSafeInteger(maxRows) || maxRows < 1) {
+    throw new TypeError("Invalid local comparison configuration");
+  }
+  function keyFor(row) {
+    const key = keyOf(row);
+    const parts = Array.isArray(key) ? key : [key];
+    if (!parts.length || !parts.every(value => typeof value === "bigint" ||
+      ["string", "integer"].includes(protectedValueType(value)))) throw new TypeError("Invalid comparison primary key");
+    return JSON.stringify(parts.map(value => [typeof value, String(value)]));
+  }
+  const baseline = new Map(), seen = new Set();
+  const totals = { expected: 0, actual: 0, matched: 0, missing: 0, extra: 0, duplicates: 0, decryptFailed: 0,
+    mismatches: Object.fromEntries(names.map(name => [name, 0])) };
+  for await (const row of before) {
+    if (++totals.expected > maxRows) throw new RangeError("Local comparison row limit exceeded");
+    const key = keyFor(row);
+    if (baseline.has(key)) { totals.duplicates++; continue; }
+    baseline.set(key, names.map(name => {
+      if (!Object.hasOwn(row, name) || !(row[name] === null || protectedValueType(row[name]))) {
+        throw new TypeError("Baseline is missing a supported protected value");
+      }
+      return row[name];
+    }));
+  }
+  for await (const row of after) {
+    if (++totals.actual > maxRows) throw new RangeError("Local comparison row limit exceeded");
+    const key = keyFor(row);
+    if (seen.has(key)) { totals.duplicates++; continue; }
+    seen.add(key);
+    if (!baseline.has(key)) { totals.extra++; continue; }
+    const values = baseline.get(key);
+    baseline.delete(key);
+    let opened;
+    try { opened = await open(row); }
+    catch { totals.decryptFailed++; continue; }
+    if (!opened || typeof opened !== "object") { totals.decryptFailed++; continue; }
+    let same = true;
+    for (const [index, field] of names.entries()) {
+      if (!Object.hasOwn(opened, field) || !Object.is(opened[field], values[index])) {
+        totals.mismatches[field]++;
+        same = false;
+      }
+    }
+    if (same) totals.matched++;
+  }
+  totals.missing = baseline.size;
+  return { ...totals, ok: totals.expected === totals.matched && totals.actual === totals.matched && totals.duplicates === 0 };
+}

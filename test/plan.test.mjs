@@ -207,6 +207,27 @@ test("the packaged CLI previews and backfills existing rows without rewriting or
     assert.equal(JSON.parse(testMany("preview", []).stdout).pending, 0);
     assert.equal(sqlite.prepare("SELECT name FROM unrelated").get().name, "unrelated");
 
+    const clean = run("verify", ["--batch-size", "1"]);
+    assert.equal(clean.status, 0, clean.stderr);
+    assert.deepEqual(JSON.parse(clean.stdout), { state:"ready", tables:[
+      {table:"inquiries", notNull:false, rows:2, pending:0, incomplete:0, malformed:0, legacyRows:0},
+    ] });
+    assert.equal(run("verify", ["--require-not-null"]).status, 1);
+    assert.equal(run("verify", ["--apply"]).status, 2);
+    sqlite.exec(`INSERT INTO inquiries VALUES (3,'private pending',NULL,NULL),
+      (4,'private incomplete','incomplete-id',NULL),(5,'private malformed','bad-id','{"not":"ciphertext"}');`);
+    const anomalies = run("verify", ["--batch-size", "2"]);
+    assert.equal(anomalies.status, 1, anomalies.stderr);
+    assert.deepEqual(JSON.parse(anomalies.stdout), { state:"blocked", tables:[
+      {table:"inquiries", notNull:false, rows:5, pending:1, incomplete:1, malformed:1, legacyRows:0},
+    ] });
+    assert.doesNotMatch(anomalies.stdout + anomalies.stderr, /private|incomplete-id|bad-id/);
+    sqlite.exec(`DELETE FROM inquiries WHERE id >= 3;
+      ALTER TABLE inquiries RENAME TO stage;
+      CREATE TABLE inquiries(id INTEGER PRIMARY KEY, name TEXT, protected_record_id TEXT NOT NULL UNIQUE, protected_details TEXT NOT NULL);
+      INSERT INTO inquiries SELECT * FROM stage; DROP TABLE stage;`);
+    assert.equal(run("verify", ["--require-not-null"]).status, 0);
+    assert.deepEqual(get(1), row);
     sqlite.exec("ALTER TABLE inquiries DROP COLUMN protected_details");
     sqlite.exec("ALTER TABLE inquiries ADD COLUMN protected_details TEXT NOT NULL DEFAULT '{}'");
     const mismatch = run("preview");

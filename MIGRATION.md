@@ -2,11 +2,15 @@
 
 [日本語](MIGRATION.ja.md)
 
-Run this from a trusted write process with access to the existing table and its private Relay registry.
+## Rollout order
 
-1. Add nullable storage columns with `protectedColumns({ nullable: true })`. Use an integer revision that the app increments on every edit. Switch new and edited rows to encrypted writes before the backfill; their original app row IDs do not change.
-2. Run one batch at a time. Persist the returned cursor for each run. On `blocked`, fix the reported problem and retry from that cursor. Do not advance past an unprocessed row. The save must compare the old revision and write the encrypted record ID and envelope together.
-3. Count rows still missing an envelope or encrypted record ID, and verify you can open the migrated records with their stored encrypted record IDs. Only then cut over reads and plan removal of the plaintext columns. The helper never deletes plaintext. Historical backups and exports need a separate retention plan.
+1. Apply the production-bound schema changes to a local SQLite/D1 database seeded with your app's existing plaintext fixtures. Use a test vault and test passkey, not production data or keys.
+2. Add both nullable storage columns, keep the old columns, and take a restorable backup before production.
+3. Switch protected writes to temporary mirroring or stop legacy-only writers and drain in-flight jobs. Preview and backfill, then use the app to confirm that migrated records open and can be edited.
+4. Review and rehearse the exact generated cutover draft locally, then use the dedicated production job to confirm and apply it. Do not mix this stage with normal deployments.
+5. Retire old columns in a separate deployment only after the app owner approves access, dependencies, and recovery. Deploying an old binary after removal will not restore its plaintext.
+
+The same migration code runs locally and in production; only the trusted database and vault connections change. Do not grant developer laptops production access for the rehearsal.
 
 ## Keep legacy writes working during transition
 
@@ -79,6 +83,41 @@ npx --no-install tsuifuda-drizzle migration encrypt --apply --config ./tsuifuda-
 By default, both commands cover every table listed in the protection config, not every table in the database. Add `--table inquiries` only to limit the scope. The preview reads only counts from the selected database. Use a read-only connection if available. It stops on inconsistent storage or unsupported types or values, or a missing or mismatched primary key. Text, safe integers and booleans round-trip as their original types. Nullable columns can preserve SQL NULL without encryption, while an empty string is encrypted. The preview lists typed values by field and count, not their contents. The second command verifies those checks again and checks all selected tables before writing, then processes them in batches; rerun the same command after interruption to continue. Neither command deletes columns or plaintext. During the migration, pause old writes or route them through the protected store so they cannot leave stale encrypted values. Before removing plaintext, verify the converted records with an authorized device.
 
 For D1, run `createPlaintextMigration({ db, schema, registry, protection, table }).runBatch()` inside your trusted migration environment with its own bindings. It processes one batch and returns `more`, `done`, or `blocked`. Do not expose a public endpoint or add production access to a development machine just to run the CLI.
+
+## Verify encrypted storage
+
+Run `tsuifuda-drizzle migration verify --config ./tsuifuda-migration.mjs` against the database you actually plan to cut over, after the last legacy-only writer is stopped. It checks every configured table in batches without writing data or contacting Relay. Any missing, partial, or malformed storage makes the command fail. Use `--require-not-null` after applying the schema change to verify both storage columns.
+
+The report contains counts, not record values or keys. Grouped legacy ciphertext is checked for structure only: its encrypted field names cannot be inspected. This is not a decryption or plaintext equality test. A successful local check does not attest to production data. This command does not generate or apply schema changes.
+
+## Draft and run the reviewed cutover
+
+Install `drizzle-kit@0.31.11` where you generate the draft. Use the currently deployed Drizzle schema including the old columns and point the generator at the local database with that schema applied.
+
+```sh
+tsuifuda-drizzle migration draft-cutover --config ./tsuifuda-migration.mjs
+tsuifuda-drizzle migration cutover --apply --config ./tsuifuda-migration.mjs \
+  --draft PATH_TO_DRAFT_JSON --reviewed-sha256 APPROVED_SHA256 --target EXPECTED_DATABASE_ID
+```
+
+Generation writes only review artifacts in `.tsuifuda-drafts/`, not deployable migration files. Review `migration.sql.review`, and save the approved `draft.json` and printed hash. **Do not place these files in an automatic deployment's migration directory.** Rehearse the exact approved draft locally first. The draft makes both storage columns NOT NULL, leaves old columns in place, and never changes mirroring. If the current schema cannot be reconstructed without risking dependent foreign keys, triggers, views, or schema drift, generation stops. Prepare a separately reviewed migration rather than bypassing the check.
+
+The application config provides `identifyTarget()` and `applyCutover({ statements, target, reviewedSha256 })`. Identify the actual database bound to the job; do not echo the CLI flag. Use the same database for the Drizzle reads and the apply callback. The job verifies the target, approved artifact, protection settings and current schema, checks stored data, then verifies the actual result. Apply the statements in one transaction, never independently. On a private D1 job, the same `runCutoverJob` API can use `binding.batch(statements.map(statement => binding.prepare(statement)))` for the apply callback. Use a job with adequate execution capacity; do not split the DDL to sidestep a failed job. [D1 SQL transactions](https://developers.cloudflare.com/d1/sql-api/sql-statements/)
+
+| Where the job stopped | What the developer does |
+| --- | --- |
+| Target, approved draft, protection config or preflight schema mismatch | The job did not apply the draft. Fix the target or config, or inspect actual schema and deployment history if a previous attempt may have changed it. Restart the checks; do not apply a stale draft. |
+| Missing or invalid data in preflight | Keep old columns, fix or resume the backfill, and rerun the dedicated job. Do not restart writers that only save plaintext. |
+| Apply reported unknown | The job cannot tell whether the database committed. Inspect actual schema and deployment history first. A fully applied draft can be rechecked by rerunning without applying twice. Reconcile partial changes before retrying. |
+| Postcheck failed | Check the actual DB with `verify --require-not-null` and the same config; do not blindly apply again. Keep old columns. If rolling app code back, use the dual-write version, not a plaintext-only writer. |
+
+The job returns the requested DB identifier, stage, and apply status without printing row values.
+
+## Full local comparison and separate cleanup
+
+Use the app's existing fixtures and a test passkey. For each protected table, pass the before and after rows to `compareMigrationRows` from `@tsuifuda/drizzle/browser`. Give `keyOf` all primary key components and use `open: row => reader.open(session, row)` with the authenticated test session. Assert `result.ok`. The helper checks row coverage, duplicates, decryption errors, and exact equality by field and type; the report has no values or row keys. Use this for local tests, not as a production gate.
+
+After cutting over, keep old columns declared while generating `migration draft-cleanup --config ./tsuifuda-migration.mjs` against the strict storage schema. It prepares a second, destructive proposal but cannot run it. Review code and database dependencies, restore procedures, and the proposed column list. If a legacy column still requires a value at insert time, remove that requirement or safely remove the column before switching off mirroring. The developer authorizes and applies cleanup separately.
 
 ## SQLite / D1 adapter example
 

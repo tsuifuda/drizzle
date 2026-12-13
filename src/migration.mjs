@@ -1,9 +1,9 @@
-import { and, count, getTableColumns, getTableName, is, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, count, eq, getTableColumns, getTableName, gt, is, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { createProtectedPayloadWriter } from "./index.mjs";
 import { columnType, compatibleProtectedStorage, inspectPhysicalTable, invalidColumnValue, keyMatch, physicalProtectedStorageMatches, rowKeys, sameColumnValue, validColumnValue, validKeyValue } from "./sqlite-schema.mjs";
 import { defineProtection } from "./fields.mjs";
-import { parseProtectedPayload } from "./envelope.mjs";
+import { fieldFormat, parseProtectedPayload } from "./envelope.mjs";
 
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(id);
 const validRevision = revision => (typeof revision === "string" && revision.length > 0 && revision.length <= 256) ||
@@ -199,3 +199,69 @@ export function createPlaintextMigration({ db, schema, protection, registry, tab
   }
   return Object.freeze({ preview, runBatch });
 }
+
+
+/** Inspect storage only. No Relay, passkey, decryption, or writes are needed. */
+export function createMigrationVerifier({ db, schema, protection, table: name } = {}) {
+  const names = defineProtection(protection)[name];
+  const tables = [...new Set(Object.values(schema ?? {}))].filter(table =>
+    is(table, SQLiteTable) && getTableName(table) === name);
+  if (!names || tables.length !== 1 || typeof db?.select !== "function") {
+    throw new TypeError("A configured SQLite or D1 table is required");
+  }
+  const [table] = tables, columns = getTableColumns(table), keys = rowKeys(table, columns);
+  if (!keys.length || !compatibleProtectedStorage(columns) ||
+      keys.some(({ column }) => column === columns.protectedRecordId || column === columns.protectedDetails)) {
+    throw new TypeError("A supported primary key and protected storage are required");
+  }
+  const keyFields = Object.fromEntries(keys.map(({ key, column }) => [key, column]));
+  const invalidKey = or(...keys.map(({ column }) => invalidColumnValue(column, true)));
+  function validCursor(cursor) {
+    return cursor && typeof cursor === "object" && Object.keys(cursor).length === keys.length &&
+      keys.every(({ key, column }) => Object.hasOwn(cursor, key) && validKeyValue(column, cursor[key]));
+  }
+  return Object.freeze({
+    async inspect() {
+      const actual = await inspectPhysicalTable(db, name);
+      const primary = actual.filter(item => Number(item.primary) > 0);
+      if (primary.length !== keys.length || keys.some(({ column }) => !primary.some(item => item.name === column.name))) {
+        throw new Error("Database primary key does not match the schema");
+      }
+      const body = actual.find(item => item.name === columns.protectedDetails.name);
+      const id = actual.find(item => item.name === columns.protectedRecordId.name);
+      if (!body || !id || [body, id].some(col => col.type?.trim().toUpperCase() !== "TEXT") ||
+          Number(body.required) !== Number(id.required)) throw new Error("Database protected storage does not match");
+      const [badKey] = await db.select({ one: sql`1` }).from(table).where(invalidKey).limit(1);
+      if (badKey) throw new Error("Unsupported primary key value in database");
+      return { table: name, notNull: Number(body.required) === 1 };
+    },
+    async runBatch({ cursor = null, limit = 100 } = {}) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000 || (cursor !== null && !validCursor(cursor))) {
+        throw new TypeError("Invalid verification limit or cursor");
+      }
+      const after = cursor === null ? undefined : or(...keys.map(({ key, column }, i) =>
+        and(...keys.slice(0, i).map(item => eq(item.column, cursor[item.key])), gt(column, cursor[key]))));
+      const rows = await db.select({ ids: keyFields, id: columns.protectedRecordId, body: sql`${columns.protectedDetails}` })
+        .from(table).where(after).orderBy(...keys.map(({ column }) => column)).limit(limit);
+      const totals = { rows: rows.length, pending: 0, incomplete: 0, malformed: 0, legacyRows: 0 };
+      for (const row of rows) {
+        if (!validCursor(row.ids)) throw new Error("Unsupported primary key value in database");
+        if (row.id === null && row.body === null) { totals.pending++; continue; }
+        if (row.id === null || row.body === null) { totals.incomplete++; continue; }
+        try {
+          if (!validId(row.id) || typeof row.body !== "string") throw new Error();
+          const payload = parseProtectedPayload(JSON.parse(row.body));
+          if (payload.format !== fieldFormat) totals.legacyRows++;
+          else if (names.some(field => !Object.hasOwn(payload.fields, field))) {
+            if (payload.legacy) totals.legacyRows++;
+            else totals.malformed++;
+          }
+        } catch { totals.malformed++; }
+      }
+      const done = rows.length < limit;
+      return { ...totals, done, cursor: done ? null : rows.at(-1).ids };
+    },
+  });
+}
+
+export { migrationDraftDigest, runCutoverJob } from "./cutover-runtime.mjs";

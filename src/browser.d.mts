@@ -22,3 +22,16 @@ export function createProtectedRowReader<const Names extends readonly string[], 
   /** Pass a key explicitly for lists that return it once outside the rows. */
   open(session: OpenSession, row: Row, publicKey?: string): Promise<Record<Names[number], ProtectedValue>>;
 }>;
+
+type ComparisonKey = string | number | bigint;
+export function compareMigrationRows<Before extends object, After extends object, const Names extends readonly string[]>(options: {
+  before: Iterable<Before> | AsyncIterable<Before>;
+  after: Iterable<After> | AsyncIterable<After>;
+  fields: Names;
+  keyOf(row: Before | After): ComparisonKey | readonly ComparisonKey[];
+  open(row: After): Promise<Partial<Record<Names[number], ProtectedValue>>>;
+  maxRows?: number;
+}): Promise<{
+  ok: boolean; expected: number; actual: number; matched: number; missing: number; extra: number;
+  duplicates: number; decryptFailed: number; mismatches: Record<Names[number], number>;
+}>;

@@ -1,35 +1,46 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { finishCommand, finishUsage } from "./cutover-command.mjs";
 import { defineProtection } from "../src/fields.mjs";
-import { createPlaintextMigration, planProtectedFieldsMigration } from "../src/migration.mjs";
+import { createMigrationVerifier, createPlaintextMigration, planProtectedFieldsMigration } from "../src/migration.mjs";
 
 const usage = `Usage:
+${finishUsage}
+  tsuifuda-drizzle migration verify --config ./tsuifuda-migration.mjs [--table NAME] [--batch-size N] [--require-not-null] [--json]
   tsuifuda-drizzle migration preview [--dry-run] --config ./tsuifuda-migration.mjs [--table NAME] [--json]
   tsuifuda-drizzle migration encrypt --apply --config ./tsuifuda-migration.mjs [--table NAME] [--batch-size N] [--json]`;
 
 async function main(args) {
   if (!args.length || args.includes("--help")) { console.log(usage); return; }
   const [category, command, ...flags] = args;
+  if (category === "migration" && ["draft-cutover", "draft-cleanup", "cutover"].includes(command)) {
+    return finishCommand(command, flags);
+  }
   const input = new Map();
   const invalid = () => { console.error(usage); process.exitCode = 2; };
-  if (category !== "migration" || !["preview", "encrypt"].includes(command)) return invalid();
+  if (category !== "migration" || !["preview", "encrypt", "verify"].includes(command)) return invalid();
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i];
     if (input.has(flag)) return invalid();
-    if (["--json", "--dry-run", "--apply"].includes(flag)) input.set(flag, true);
+    if (["--json", "--dry-run", "--apply", "--require-not-null"].includes(flag)) input.set(flag, true);
     else if (["--config", "--table", "--batch-size"].includes(flag) && flags[i + 1] && !flags[i + 1].startsWith("-")) {
       input.set(flag, flags[++i]);
     } else return invalid();
   }
-  const apply = command === "encrypt", table = input.get("--table"), json = input.has("--json");
-  const limit = Number(input.get("--batch-size") ?? 25);
-  if (!input.has("--config") || (apply && (!input.has("--apply") || input.has("--dry-run") ||
+  const verify = command === "verify", apply = command === "encrypt", table = input.get("--table"), json = input.has("--json");
+  const limit = Number(input.get("--batch-size") ?? (verify ? 100 : 25));
+  if (!input.has("--config") || (!verify && input.has("--require-not-null")) || (apply && (!input.has("--apply") || input.has("--dry-run") ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 100)) ||
-      (!apply && (input.has("--apply") || input.has("--batch-size")))) return invalid();
+      (verify && (input.has("--apply") || input.has("--dry-run") || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000)) ||
+      (!apply && !verify && (input.has("--apply") || input.has("--batch-size")))) return invalid();
   let settings;
   try {
     ({ default: settings } = await import(pathToFileURL(resolve(input.get("--config"))).href));
+    if (verify) {
+      await verifyStorage(settings, { table, limit, json, requireNotNull: input.has("--require-not-null") });
+      return;
+    }
     if (apply || table || settings?.protection) {
       await backfill(settings, { apply, table, json, limit });
       return;
@@ -37,12 +48,50 @@ async function main(args) {
     printSettingsPlan(await planProtectedFieldsMigration(settings), json);
   } catch {
     // Driver errors may include query parameters. Do not print them.
-    console.error(table ? "Could not check or backfill the table. Check the database connection, schema and migration configuration." :
+    console.error(table || apply || verify ? "Could not check or backfill the table. Check the database connection, schema and migration configuration." :
       "Could not preview the encryption changes. Check the snapshots and the read-only row counter.");
     process.exitCode = 1;
   } finally {
     try { await settings?.close?.(); }
     catch { console.error("Could not close the migration database connection."); process.exitCode = 1; }
+  }
+}
+async function verifyStorage(settings, { table, json, limit, requireNotNull }) {
+  const all = Object.keys(defineProtection(settings?.protection)).sort();
+  if (table && !all.includes(table)) {
+    console.error("The requested table is not in the migration protection configuration.");
+    process.exitCode = 1;
+    return;
+  }
+  const tables = [];
+  for (const name of table ? [table] : all) {
+    try {
+      const verifier = createMigrationVerifier({ ...settings, table: name });
+      const { notNull } = await verifier.inspect();
+      const counts = { rows: 0, pending: 0, incomplete: 0, malformed: 0, legacyRows: 0 };
+      let cursor = null;
+      do {
+        const batch = await verifier.runBatch({ cursor, limit });
+        for (const key of Object.keys(counts)) counts[key] += batch[key];
+        cursor = batch.cursor;
+      } while (cursor !== null);
+      tables.push({ table: name, notNull, ...counts });
+    } catch {
+      tables.push({ table: name, reason: "schema-or-read" });
+    }
+  }
+  const passed = tables.every(row => !row.reason && !row.pending && !row.incomplete && !row.malformed && (!requireNotNull || row.notNull));
+  if (!passed) process.exitCode = 1;
+  if (json) console.log(JSON.stringify({ state: passed ? "ready" : "blocked", tables }, null, 2));
+  else {
+    console.log("Protected storage verification (read-only; not a decryption check)");
+    if (requireNotNull) console.log("Both storage columns must be NOT NULL.");
+    for (const row of tables) {
+      console.log(row.reason ? row.table + ": could not check schema or read rows." :
+        row.table + ": " + row.rows + " checked; " + row.pending + " pending; " + row.incomplete +
+        " incomplete; " + row.malformed + " malformed; " + row.legacyRows + " grouped legacy rows (structure only); storage " +
+        (row.notNull ? "NOT NULL." : "nullable."));
+    }
   }
 }
 async function backfill(settings, { apply, table, json, limit }) {

@@ -6,7 +6,7 @@ import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { drizzle } from "drizzle-orm/sqlite-proxy";
 import { createProtectedFieldsWriter, createProtectedPayloadWriter, createProtectedStore, protectedColumns, protectedFieldsColumn } from "@tsuifuda/drizzle";
 import { defineProtectedFields, defineProtection } from "@tsuifuda/drizzle/fields";
-import { createProtectedRowReader, openProtectedFields } from "@tsuifuda/drizzle/browser";
+import { compareMigrationRows, createProtectedRowReader, openProtectedFields } from "@tsuifuda/drizzle/browser";
 import { combineThresholdPublicShares, createThresholdShare, makeThresholdContribution, openThresholdRecord } from "@tsuifuda/sdk/threshold";
 
 test("a consumer saves and opens selected Drizzle fields with the npm SDK", async () => {
@@ -237,7 +237,7 @@ test("composite keys and typed values work through backfill, save, update, and o
       if (method === "run") { statement.run(...params); return { rows: [] }; }
       return { rows: statement.all(...params).map(row => Object.values(row)) };
     });
-    const { createPlaintextMigration } = await import("@tsuifuda/drizzle/migration");
+    const { createMigrationVerifier, createPlaintextMigration } = await import("@tsuifuda/drizzle/migration");
     const left = createThresholdShare(), right = createThresholdShare();
     const publicKey = combineThresholdPublicShares(left.publicShare, right.publicShare);
     const registered = new Map();
@@ -255,9 +255,22 @@ test("composite keys and typed values work through backfill, save, update, and o
     assert.equal((await migration.runBatch()).state, "blocked");
     assert.equal(registered.size, 0);
     raw.exec("UPDATE inquiries SET opted_in=1 WHERE tenant='B' AND number=2");
+    const baseline = await db.select({ tenant:inquiries.tenant, number:inquiries.number, note:inquiries.note,
+      priority:inquiries.priority, optedIn:inquiries.optedIn }).from(inquiries);
     assert.equal((await migration.preview()).invalidPlaintext, 0);
     assert.deepEqual(await migration.runBatch(), { state: "done", migrated: 3, skipped: 0 });
     assert.equal(registered.size, 6); // No registration for the all-NULL row.
+    const verifier = createMigrationVerifier({ db, schema: { inquiries }, protection, table: "inquiries" });
+    assert.deepEqual(await verifier.inspect(), { table:"inquiries", notNull:false });
+    let cursor = null;
+    const scanned = [];
+    do {
+      const batch = await verifier.runBatch({ cursor, limit:1 });
+      assert.equal(batch.pending + batch.incomplete + batch.malformed, 0);
+      if (batch.cursor) scanned.push(batch.cursor);
+      cursor = batch.cursor;
+    } while (cursor);
+    assert.deepEqual(scanned, [{tenant:"A",number:1}, {tenant:"B",number:1}, {tenant:"B",number:2}]);
     const session = { open: (key, id, envelope) => {
       assert.equal(registered.get(id), envelope.enc);
       return openThresholdRecord(key, id, envelope, left.secret, makeThresholdContribution(right.secret, envelope.enc));
@@ -270,6 +283,16 @@ test("composite keys and typed values work through backfill, save, update, and o
     assert.deepEqual(await open("A", 1), { note: "", priority: 42, optedIn: false });
     assert.deepEqual(await open("B", 1), { note: null, priority: null, optedIn: null });
     assert.deepEqual(await open("B", 2), { note: "123", priority: 123, optedIn: true });
+    const rows = await db.select().from(inquiries);
+    const configuration = { before:baseline, after:[...rows].reverse(), fields:protection.inquiries,
+      keyOf:row => [row.tenant,row.number], open:row => open(row.tenant,row.number) };
+    const exact = await compareMigrationRows(configuration);
+    assert.equal(exact.ok,true);
+    assert.equal(exact.matched,3);
+    const wrong = await compareMigrationRows({ ...configuration, after:[rows[0], rows[0], {...rows[1],number:100}],
+      open:async () => ({ note:null, priority:"42", optedIn:false }) });
+    assert.equal(wrong.ok,false);
+    assert.deepEqual([wrong.duplicates,wrong.extra,wrong.missing,wrong.mismatches.priority],[1,1,2,1]);
     const store = createProtectedStore(options);
     await store.save(inquiries, { tenant:"A", number:2, note:"new", priority:0, optedIn:true });
     assert.deepEqual(await open("A", 2), { note: "new", priority: 0, optedIn: true });

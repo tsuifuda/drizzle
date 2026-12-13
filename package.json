@@ -32,10 +32,12 @@
   },
   "peerDependencies": {
     "@tsuifuda/sdk": "^0.2.0-beta.1",
-    "drizzle-orm": "^0.45.4"
+    "drizzle-orm": "^0.45.4",
+    "drizzle-kit": "0.31.11"
   },
   "devDependencies": {
     "@tsuifuda/sdk": "0.2.0-beta.1",
+    "drizzle-kit": "0.31.11",
     "drizzle-orm": "0.45.4",
     "typescript": "5.9.3"
   },
@@ -55,9 +57,17 @@
     "src/sqlite-schema.mjs",
     "src/migration.mjs",
     "src/migration.d.mts",
-    "bin/tsuifuda-drizzle.mjs"
+    "bin/tsuifuda-drizzle.mjs",
+    "src/cutover.mjs",
+    "src/cutover-runtime.mjs",
+    "bin/cutover-command.mjs"
   ],
   "bin": {
     "tsuifuda-drizzle": "./bin/tsuifuda-drizzle.mjs"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-kit": {
+      "optional": true
+    }
   }
 }

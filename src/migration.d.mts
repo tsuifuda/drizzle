@@ -61,3 +61,41 @@ export function createPlaintextMigration<const Config extends Record<string, rea
     | { state: "blocked"; reason: "primary-key-mismatch" | "storage-schema-mismatch" | "incomplete" | "invalid-plaintext" | "changed" | "read" | "encrypt" | "save" }
   )>;
 }>;
+
+
+type VerificationCursor = Record<string, string | number | bigint>;
+export function createMigrationVerifier<const Config extends Record<string, readonly [string, ...string[]]>>(options: {
+  db: BackfillDb;
+  schema: Record<string, unknown>;
+  protection: Config;
+  table: Extract<keyof Config, string>;
+}): Readonly<{
+  inspect(): Promise<{ table: string; notNull: boolean }>;
+  runBatch(options?: { cursor?: VerificationCursor | null; limit?: number }): Promise<{
+    rows: number; pending: number; incomplete: number; malformed: number; legacyRows: number;
+    done: boolean; cursor: VerificationCursor | null;
+  }>;
+}>;
+
+export type MigrationDraft = {
+  version: 1;
+  kind: "cutover" | "cleanup";
+  protection: string;
+  before: string;
+  after: string;
+  statements: readonly string[];
+};
+export function migrationDraftDigest(draft: MigrationDraft): Promise<string>;
+export function runCutoverJob(settings: {
+  db: BackfillDb;
+  schema: Record<string, unknown>;
+  protection: Record<string, readonly [string, ...string[]]>;
+  identifyTarget(): string | Promise<string>;
+  applyCutover?(operation: { statements: string[]; target: string; reviewedSha256: string }): Promise<unknown>;
+}, options: { draft: MigrationDraft; reviewedSha256: string; expectedTarget: string }): Promise<{
+  state: "done" | "blocked";
+  stage: "target-check" | "draft-check" | "preflight" | "apply" | "postcheck";
+  applied: "not-started" | "already-applied" | "unknown" | "reported-applied" | "confirmed";
+  target: string | null;
+  reason?: string;
+}>;

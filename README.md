@@ -4,6 +4,10 @@
 
 Encrypt selected fields in a Drizzle ORM application with Tsuifuda Passkey Vault. In a support inbox, for example, staff can still filter by date or status while names and contact details are stored in an encrypted column. The adapter supports SQLite and Cloudflare D1. It does not decrypt fields automatically when you query the database.
 
+## New applications
+
+Start with `protectedColumns({ nullable: false })` in the first migration, use the adapter for every protected write, and verify a test record with an authorized browser. Do not add plaintext columns for the protected values. No backfill or cleanup is needed.
+
 ## Configure protected fields once
 
 Keep the SQL table name and the fields to encrypt in one file. Each protected table uses the same two storage columns, and ordinary Drizzle queries still work for unprotected columns.
@@ -115,7 +119,7 @@ By default, `protectedColumns()` defines nullable storage for a staged rollout. 
 
 If the old columns must remain usable during testing, explicitly enable [temporary legacy mirroring](MIGRATION.md#keep-legacy-writes-working-during-transition). The same save and update functions write both copies. It is off by default.
 
-The [backfill helper](MIGRATION.md) encrypts existing rows in batches and lets you resume from a checkpoint. It does not remove your original plaintext columns.
+Follow the [staged migration guide](MIGRATION.md) for existing apps. It covers adding storage, backfilling, rehearsing locally, reviewing and applying the cutover separately, and preparing a separate plaintext cleanup. The plugin never removes old columns automatically.
 
 ## Test it locally
 
