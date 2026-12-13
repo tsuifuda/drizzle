@@ -1,5 +1,5 @@
 import { defineProtectedFields } from "./fields.mjs";
-import { fieldFormat, parseProtectedPayload } from "./envelope.mjs";
+import { fieldFormat, parseProtectedPayload, protectedValueType } from "./envelope.mjs";
 
 /** Use only with an already authorized, short-lived SDK session in the browser. */
 export async function openProtectedFields(session, { publicKey, recordId, envelope }, names) {
@@ -9,10 +9,13 @@ export async function openProtectedFields(session, { publicKey, recordId, envelo
     const fields = [];
     let legacy;
     for (const key of requested) {
-      const part = Object.hasOwn(payload.fields, key) ? payload.fields[key] : null;
-      if (part) {
+      if (Object.hasOwn(payload.fields, key)) {
+        const part = payload.fields[key];
+        if (part === null) { fields.push([key, null]); continue; }
         const item = JSON.parse(await session.open(publicKey, part.recordId, part.envelope));
-        if (!item || item.rowId !== recordId || item.field !== key || typeof item.value !== "string") {
+        if (!item || item.rowId !== recordId || item.field !== key ||
+            (Object.hasOwn(item, "type") ? !protectedValueType(item.value) || item.type !== protectedValueType(item.value) :
+              typeof item.value !== "string")) {
           throw new Error("Unexpected protected field identity");
         }
         fields.push([key, item.value]);

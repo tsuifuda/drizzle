@@ -22,12 +22,20 @@ export function parseProtectedPayload(value) {
   }
   const ids = new Set();
   const fields = Object.fromEntries(Object.entries(value.fields).map(([name, part]) => {
-    if (!/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(name) || ["constructor", "prototype"].includes(name) ||
-      !isObject(part) || !validId(part.recordId) || ids.has(part.recordId)) {
+    if (!/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(name) || ["constructor", "prototype"].includes(name)) {
+      throw new TypeError("Invalid encrypted field");
+    }
+    if (part === null) return [name, null];
+    if (!isObject(part) || !validId(part.recordId) || ids.has(part.recordId)) {
       throw new TypeError("Invalid encrypted field");
     }
     ids.add(part.recordId);
     return [name, { recordId: part.recordId, envelope: parseEnvelope(part.envelope) }];
   }));
   return { format: fieldFormat, fields, ...(Object.hasOwn(value, "legacy") ? { legacy: parseEnvelope(value.legacy) } : {}) };
+}
+
+export function protectedValueType(value) {
+  if (typeof value === "string" || typeof value === "boolean") return typeof value;
+  if (Number.isSafeInteger(value) && !Object.is(value, -0)) return "integer";
 }

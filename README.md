@@ -25,7 +25,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 export const inquiries = sqliteTable("inquiries", {
   id: text().primaryKey(),
   status: text().notNull(),
-  ...protectedColumns(),
+  ...protectedColumns({ nullable: false }),
 });
 ```
 
@@ -42,6 +42,8 @@ await store.save(schema.inquiries, {
 ```
 
 The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts and `store.update(table, id, changes)` for edits. You can update one protected field on a row that already has ciphertext. The write server never decrypts the old values. Ordinary Drizzle calls are not intercepted. The browser can read the same field list as `protection.inquiries`. Each field gets its own ciphertext in the same storage column. Add a field to the config and pass only that value to `store.update` to fill existing rows. The other ciphertext is unchanged. Older grouped records remain readable; adding a field wraps the unchanged group alongside the new field. Until the new value has been saved, don't request it as though it were present. Renaming an existing field is not the same as adding one; automatic rename and removal are not provided.
+
+The high-level store supports strings, safe integers, booleans, and null. Null is stored as an explicit marker, not an encrypted value: the absence of a value is visible in a database copy and that marker has no ciphertext authentication. Empty strings are encrypted. Composite-key updates take an object with all key properties, for example `store.update(inquiries, { tenantId, number }, changes)`.
 
 ## Wire up Relay or use the lower-level API
 
@@ -108,6 +110,8 @@ displayName.textContent = details.name;
 List APIs can pass a public key once outside the rows via the third argument. For custom API shapes, configure `envelope` and `recordId` once. `reader.has(row)` only checks whether the response contains ciphertext. The reader never authenticates, caches plaintext, or replaces your access checks and lock behavior. It returns only the configured values.
 
 ## Migrate existing data
+
+By default, `protectedColumns()` defines nullable storage for a staged rollout. It does not enable plaintext mirroring. Use `nullable: false` for new tables when no legacy rows need backfilling.
 
 If the old columns must remain usable during testing, explicitly enable [temporary legacy mirroring](MIGRATION.md#keep-legacy-writes-working-during-transition). The same save and update functions write both copies. It is off by default.
 

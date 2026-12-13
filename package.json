@@ -52,6 +52,7 @@
     "src/fields.mjs",
     "src/fields.d.mts",
     "src/envelope.mjs",
+    "src/sqlite-schema.mjs",
     "src/migration.mjs",
     "src/migration.d.mts",
     "bin/tsuifuda-drizzle.mjs"

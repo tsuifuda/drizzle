@@ -5,9 +5,10 @@ export interface ProtectedEnvelope {
   enc: string;
   ct: string;
 }
+export type ProtectedValue = string | number | boolean | null;
 export interface ProtectedFieldPayload {
   format: "tsuifuda-fields-v2";
-  fields: Record<string, { recordId: string; envelope: ProtectedEnvelope }>;
+  fields: Record<string, { recordId: string; envelope: ProtectedEnvelope } | null>;
   legacy?: ProtectedEnvelope;
 }
 export type ProtectedPayload = ProtectedEnvelope | ProtectedFieldPayload;
@@ -28,26 +29,28 @@ export function createProtectedPayloadWriter<const Names extends readonly string
   sealThresholdRecord?(publicKey: string, recordId: string, plaintext: string): Promise<ProtectedEnvelope>;
   registry: ProtectedRegistry;
   fields: Names;
-}): (recordId: string, values: Record<Names[number], string>) => Promise<ProtectedFieldPayload>;
+}): (recordId: string, values: Record<Names[number], ProtectedValue>) => Promise<ProtectedFieldPayload>;
 
 type ProtectedIdBuilder = import("drizzle-orm/sqlite-core").SQLiteTextBuilderInitial<"protected_record_id", [string, ...string[]]>;
 type ProtectedDetailsBuilder = SQLiteCustomColumnBuilder<
   ConvertCustomConfig<"protected_details", { data: ProtectedPayload; driverData: string }>
 >;
-export function protectedColumns(options: { nullable: true }): {
+export function protectedColumns(options?: { nullable?: true }): {
   protectedRecordId: ProtectedIdBuilder;
   protectedDetails: ProtectedDetailsBuilder;
 };
-export function protectedColumns(options?: { nullable?: false }): {
+export function protectedColumns(options: { nullable: false }): {
   protectedRecordId: import("drizzle-orm/column-builder").NotNull<ProtectedIdBuilder>;
   protectedDetails: import("drizzle-orm/column-builder").NotNull<ProtectedDetailsBuilder>;
 };
 
 type SQLiteTable = import("drizzle-orm/sqlite-core").SQLiteTable;
 type Config = Record<string, readonly [string, ...string[]]>;
+type ProtectedNames<T extends SQLiteTable, C extends Config> = C[Extract<T["_"]["name"], keyof C>][number];
 type ProtectedInsert<T extends SQLiteTable, C extends Config> =
-  Omit<T["$inferInsert"], "protectedDetails" | "protectedRecordId"> &
-  Record<C[Extract<T["_"]["name"], keyof C>][number], string>;
+  Omit<T["$inferInsert"], "protectedDetails" | "protectedRecordId" | ProtectedNames<T, C>> &
+  { [K in ProtectedNames<T, C>]: K extends keyof T["$inferInsert"]
+    ? Extract<T["$inferInsert"][K], ProtectedValue> : ProtectedValue };
 export function createProtectedStore<const C extends Config>(options: {
   db: { insert<T extends SQLiteTable>(table: T): { values(row: T["$inferInsert"]): PromiseLike<unknown> } };
   schema: Record<string, unknown>;
@@ -58,6 +61,6 @@ export function createProtectedStore<const C extends Config>(options: {
     table: T, values: ProtectedInsert<T, C>,
   ): Promise<{ recordId: string }>;
   update<T extends SQLiteTable & { _: { name: Extract<keyof C, string> } }>(
-    table: T, id: string | number | bigint, values: Partial<ProtectedInsert<T, C>>,
+    table: T, id: string | number | bigint | Partial<Record<keyof T["$inferSelect"], string | number | bigint>>, values: Partial<ProtectedInsert<T, C>>,
   ): Promise<{ status: "updated"; recordId?: string } | { status: "not-found" | "conflict" }>;
 };

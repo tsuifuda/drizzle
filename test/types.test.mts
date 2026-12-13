@@ -10,6 +10,8 @@ const inquiries = sqliteTable("inquiries", {
   status: text().notNull(),
   ...protectedColumns(),
 });
+const nullableStorage: typeof inquiries.$inferSelect.protectedDetails = null;
+void nullableStorage;
 const notes = sqliteTable("notes", { id: text().primaryKey() });
 const protection = defineProtection({ inquiries: ["name", "contact"] });
 const args = { schema: { inquiries, notes }, protection, registry };
@@ -39,7 +41,7 @@ import { createProtectedRowReader } from "@tsuifuda/drizzle/browser";
 declare const session: Parameters<ReturnType<typeof createProtectedRowReader>["open"]>[0];
 const detail = createProtectedRowReader(["name", "contact"]);
 void detail.open(session, { ...inquiries.$inferSelect, publicKey: "key" }).then(values => {
-  const name: string = values.name;
+  const name = typeof values.name === "string" ? values.name : undefined;
   // @ts-expect-error Reader returns only configured fields.
   void values.address;
   return name;

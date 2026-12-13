@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { eq } from "drizzle-orm";
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
 import { createProtectedFieldsWriter, createProtectedPayloadWriter, createProtectedStore, protectedColumns, protectedFieldsColumn } from "@tsuifuda/drizzle";
 import { defineProtectedFields, defineProtection } from "@tsuifuda/drizzle/fields";
@@ -65,7 +65,11 @@ test("a single configuration drives inserts and rejects omissions before SQL or 
     register: async ({ recordId, enc }) => { entries.set(recordId, enc); return true; } };
   const raw = new DatabaseSync(":memory:");
   try {
-    raw.exec(`CREATE TABLE inquiries(id TEXT PRIMARY KEY, status TEXT NOT NULL, protected_record_id TEXT NOT NULL UNIQUE, protected_details TEXT NOT NULL);
+    assert.equal(inquiries.protectedDetails.notNull, false);
+    assert.equal(inquiries.protectedRecordId.notNull, false);
+    assert.equal(sqliteTable("strict", protectedColumns({ nullable: false })).protectedDetails.notNull, true);
+    // The normal store can write encrypted-only rows even when migration storage is nullable.
+    raw.exec(`CREATE TABLE inquiries(id TEXT PRIMARY KEY, status TEXT NOT NULL, protected_record_id TEXT UNIQUE, protected_details TEXT);
       CREATE TABLE customers(id TEXT PRIMARY KEY, protected_record_id TEXT NOT NULL UNIQUE, protected_details TEXT NOT NULL)`);
     const db = drizzle(async (sql, params, method) => {
       const statement = raw.prepare(sql);
@@ -214,5 +218,65 @@ test("adding a field preserves both old layouts and opens only the requested cip
     duringRegister = () => raw.prepare("UPDATE inquiries SET protected_details = ? WHERE id = 'fields'").run(JSON.stringify(concurrentPayload));
     assert.deepEqual(await store.update(inquiries, "fields", { phone: "lost update" }), { status: "conflict" });
     assert.deepEqual(await openProtectedFields(session, sealed("fields"), ["phone"]), { phone: "concurrent" });
+  } finally { raw.close(); }
+});
+
+
+test("composite keys and typed values work through backfill, save, update, and open", async () => {
+  const inquiries = sqliteTable("inquiries", {
+    tenant: text().notNull(), number: integer().notNull(), note: text(), priority: integer(),
+    optedIn: integer("opted_in", { mode: "boolean" }), ...protectedColumns({ nullable: true }),
+  }, t => [primaryKey({ columns: [t.tenant, t.number] })]);
+  const raw = new DatabaseSync(":memory:");
+  try {
+    raw.exec(`CREATE TABLE inquiries (tenant TEXT NOT NULL, number INTEGER NOT NULL, note TEXT, priority INTEGER, opted_in INTEGER,
+      protected_record_id TEXT, protected_details TEXT, PRIMARY KEY (tenant,number));
+      INSERT INTO inquiries (tenant,number,note,priority,opted_in) VALUES ('A',1,'',42,0),('B',1,NULL,NULL,NULL),('B',2,'123',123,2);`);
+    const db = drizzle(async (sql, params, method) => {
+      const statement = raw.prepare(sql);
+      if (method === "run") { statement.run(...params); return { rows: [] }; }
+      return { rows: statement.all(...params).map(row => Object.values(row)) };
+    });
+    const { createPlaintextMigration } = await import("@tsuifuda/drizzle/migration");
+    const left = createThresholdShare(), right = createThresholdShare();
+    const publicKey = combineThresholdPublicShares(left.publicShare, right.publicShare);
+    const registered = new Map();
+    const registry = { configuration: async () => ({ vaultId: "sample", publicKey }),
+      register: async ({ recordId, enc }) => { registered.set(recordId, enc); return true; } };
+    const protection = defineProtection({ inquiries: ["note", "priority", "optedIn"] }, { mirrorLegacyPlaintext: ["inquiries"] });
+    const options = { db, schema: { inquiries }, registry, protection };
+    const migration = createPlaintextMigration({ ...options, table: "inquiries" });
+    const preflight = await migration.preview();
+    assert.equal(preflight.invalidPlaintext, 1);
+    assert.deepEqual(preflight.invalidFields, ["optedIn"]);
+    assert.deepEqual(preflight.warnings, [
+      {field: "priority", type:"integer", rows: 2}, {field: "optedIn", type:"boolean", rows: 2},
+    ]);
+    assert.equal((await migration.runBatch()).state, "blocked");
+    assert.equal(registered.size, 0);
+    raw.exec("UPDATE inquiries SET opted_in=1 WHERE tenant='B' AND number=2");
+    assert.equal((await migration.preview()).invalidPlaintext, 0);
+    assert.deepEqual(await migration.runBatch(), { state: "done", migrated: 3, skipped: 0 });
+    assert.equal(registered.size, 6); // No registration for the all-NULL row.
+    const session = { open: (key, id, envelope) => {
+      assert.equal(registered.get(id), envelope.enc);
+      return openThresholdRecord(key, id, envelope, left.secret, makeThresholdContribution(right.secret, envelope.enc));
+    } };
+    const open = (tenant, number) => {
+      const row = raw.prepare("SELECT * FROM inquiries WHERE tenant=? AND number=?").get(tenant, number);
+      return openProtectedFields(session, { publicKey, recordId: row.protected_record_id,
+        envelope: JSON.parse(row.protected_details) }, protection.inquiries);
+    };
+    assert.deepEqual(await open("A", 1), { note: "", priority: 42, optedIn: false });
+    assert.deepEqual(await open("B", 1), { note: null, priority: null, optedIn: null });
+    assert.deepEqual(await open("B", 2), { note: "123", priority: 123, optedIn: true });
+    const store = createProtectedStore(options);
+    await store.save(inquiries, { tenant:"A", number:2, note:"new", priority:0, optedIn:true });
+    assert.deepEqual(await open("A", 2), { note: "new", priority: 0, optedIn: true });
+    await assert.rejects(store.update(inquiries, { tenant:"A" }, { priority:1 }), /primary key/);
+    await assert.rejects(store.update(inquiries, { tenant:"A", number:1 }, { priority:"1" }), /Unsupported/);
+    assert.equal((await store.update(inquiries, { tenant:"A", number:1 }, { priority:null, optedIn:true })).status, "updated");
+    assert.deepEqual(await open("A", 1), { note: "", priority: null, optedIn: true });
+    assert.deepEqual(await open("B", 1), { note: null, priority: null, optedIn: null });
   } finally { raw.close(); }
 });

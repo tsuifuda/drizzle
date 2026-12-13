@@ -1,4 +1,4 @@
-import type { ProtectedPayload } from "./index.mjs";
+import type { ProtectedPayload, ProtectedRegistry, ProtectedValue } from "./index.mjs";
 
 export type MigrationRevision = string | number;
 export type MigrationResult = {
@@ -13,7 +13,7 @@ export type MigrationResult = {
   } }
 );
 
-export function migrateProtectedFieldsBatch<Values extends Record<string, string>, Payload extends ProtectedPayload>(options: {
+export function migrateProtectedFieldsBatch<Values extends Record<string, ProtectedValue>, Payload extends ProtectedPayload>(options: {
   read(params: { after: string | null; limit: number }): Promise<readonly {
     id: string;
     revision: MigrationRevision;
@@ -43,3 +43,21 @@ export function planProtectedFieldsMigration(options: {
   affectedRows: number;
   requiresAuthorizedDevice: boolean;
 }> }>;
+
+
+type BackfillDb = Pick<import("drizzle-orm/d1").DrizzleD1Database, "select"> |
+  Pick<import("drizzle-orm/sqlite-proxy").SqliteRemoteDatabase, "select">;
+export function createPlaintextMigration<const Config extends Record<string, readonly [string, ...string[]]>>(options: {
+  db: BackfillDb;
+  schema: Record<string, unknown>;
+  protection: Config;
+  table: Extract<keyof Config, string>;
+  registry?: ProtectedRegistry;
+}): Readonly<{
+  preview(): Promise<{ table: string; fields: string[]; pending: number; incomplete: number; invalidPlaintext: number; invalidFields?: string[];
+    warnings?: { field: string; type: "integer" | "boolean"; rows: number }[] }>;
+  runBatch(options?: { limit?: number }): Promise<{ migrated: number; skipped: number } & (
+    | { state: "done" | "more" }
+    | { state: "blocked"; reason: "primary-key-mismatch" | "storage-schema-mismatch" | "incomplete" | "invalid-plaintext" | "changed" | "read" | "encrypt" | "save" }
+  )>;
+}>;

@@ -25,7 +25,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 export const inquiries = sqliteTable("inquiries", {
   id: text().primaryKey(),
   status: text().notNull(),
-  ...protectedColumns(),
+  ...protectedColumns({ nullable: false }),
 });
 ```
 
@@ -44,6 +44,8 @@ await store.save(schema.inquiries, {
 未設定のテーブル、必須項目の不足やタイプミス、平文保存につながる定義はエラーにします。追加は `store.save`、編集は `store.update(table, id, changes)` を使います。暗号文がある行では、保護項目を一つだけ指定して更新でき、サーバーは既存値を復号しません。通常のDrizzle操作は自動で置き換えません。ブラウザでも `protection.inquiries` の項目名を使えます。
 
 暗号文の保存先は1カラムのまま、項目ごとに独立して暗号化します。項目を足すときは設定に追加して、その値だけを `store.update` に渡せば、既存の暗号文は変わりません。旧形式でまとめて暗号化した行も、元の暗号文をそのまま残して読み続けられます。新項目は保存後に読み出せます。既存項目の名前変更や保護解除は自動では行いません。
+
+通常の保存処理では、文字列・安全に扱える整数・真偽値・NULLを扱えます。NULLは値なしの印として残すため、DBを見れば未入力だと分かり、その印に暗号文と同じ改ざん検知はありません。空文字は暗号化します。複合主キーの更新は `store.update(inquiries, { tenantId, number }, changes)` のように主キーの全項目を渡します。
 
 ## Relayの接続と低レベルAPI
 
@@ -108,6 +110,8 @@ displayName.textContent = details.name;
 一覧APIで公開鍵を行の外にまとめる場合は、第3引数で渡せます。独自のAPI形式なら `envelope` と `recordId` を最初に設定します。`reader.has(row)` は暗号文が届いたかを見るだけです。認証・閲覧許可・再ロックはアプリの担当で、この関数は平文を保持せず、指定項目の値だけ返します。
 
 ## 既存データの移行
+
+`protectedColumns()` は既存アプリへ段階的に導入できるよう、既定でNULL可です。旧カラムへの平文保存は自動では有効になりません。未変換の行がない新規テーブルでは `nullable: false` を指定できます。
 
 導入テスト中に旧列を使い続けるなら、[一時的な旧列との同時保存](MIGRATION.ja.md#切り替えまで旧カラムも使い続ける)を明示的に有効にできます。同じ保存・更新の関数が両方に書きます。初期設定ではオフです。
 

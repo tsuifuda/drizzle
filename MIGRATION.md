@@ -10,7 +10,7 @@ Run this from a trusted write process with access to the existing table and its 
 
 ## Keep legacy writes working during transition
 
-Add nullable encrypted storage columns without changing the old columns. Enable mirroring only for the named tables in the same protection config. The old text columns must match the configured property names.
+Add nullable encrypted storage columns without changing the old columns. Enable mirroring only for the named tables in the same protection config. The old column properties must match the configured property names.
 
 ```ts
 const protection = defineProtection(
@@ -24,7 +24,7 @@ await store.save(inquiries, { id, name, contact, status: "new" });
 await store.update(inquiries, id, { contact: nextContact });
 ```
 
-Each protected save or edit writes the old and encrypted values in a single database statement. Existing code that reads the old columns can keep reading them during the trial. Route **all writes to protected values** through the adapter, including imports and background jobs: raw SQL and ordinary Drizzle updates bypass mirroring. An edit uses a single primary key and refuses an intervening protected edit. For a row without ciphertext in transition mode, a partial edit fills the initial encrypted values from the old columns. For an already encrypted row, it writes only the supplied protected values.
+Each protected save or edit writes the old and encrypted values in a single database statement. Existing code that reads the old columns can keep reading them during the trial. Route **all writes to protected values** through the adapter, including imports and background jobs: raw SQL and ordinary Drizzle updates bypass mirroring. An edit matches the entire primary key, including composite keys, and refuses an intervening protected edit. Use a key object such as `{ tenantId, number }` for a composite key. For a row without ciphertext in transition mode, a partial edit fills the initial encrypted values from the old columns. For an already encrypted row, it writes only the supplied protected values.
 
 This mode is not protection against a database copy: plaintext is still stored. After the backfill and verification, stop mirroring, switch the write schema to the non-null encrypted columns, and remove old plaintext columns in a separate, verified step. Do not silently turn mirroring on in a production table.
 
@@ -54,11 +54,31 @@ import { countMigrationRows } from "./read-only-migration-counts.mjs";
 export default { previous, desired, countRows: countMigrationRows };
 ```
 
-`previous` is the last applied protection configuration (use an explicit empty object for an entirely unprotected baseline). `desired` is the proposed configuration. The plan lists changed tables, added or removed protection, and the estimated affected row count. It does not write, encrypt, or decrypt data and has no `--apply` option.
+`previous` is the last applied protection configuration (use an explicit empty object for an entirely unprotected baseline). `desired` is the proposed configuration. The plan lists changed tables, added or removed protection, and the estimated affected row count. It does not write, encrypt, or decrypt data. The separate backfill command below requires an explicit `--apply`.
 
 Provide a read-only `countRows(change)` that returns `{ plainRows, encryptedRows }` using database counts, not row contents. Count only affected rows, with no overlap: use the first number for rows still in plaintext and the second for rows with ciphertext in the previous layout. For an encryption-only table, return zero encrypted rows; for full removal, return zero plaintext rows. If a table mixes old and new ciphertext layouts, use a stored layout version or migration marker to count the old rows. Never substitute zero for an unknown count. Run with a read-only database connection when possible; the trusted config module itself is executable.
 
-Adding a field to an already encrypted row does not need an authorized device. Use `store.update` to encrypt the added value from its source without opening other fields. An addition alone does not supply a value for old rows. Removing protection to recover plaintext still requires an authorized device. A plan marks that requirement but does not produce plaintext. To carry out a new plaintext backfill, use the API below. The CLI does not apply changes.
+Adding a field to an already encrypted row does not need an authorized device. Use `store.update` to encrypt the added value from its source without opening other fields. An addition alone does not supply a value for old rows. Removing protection to recover plaintext still requires an authorized device. A plan marks that requirement but does not produce plaintext. To carry out a new plaintext backfill, use the API below.
+
+## Backfill plaintext with the CLI
+
+Test on a local database copy with the planned schema already applied. Take a restorable backup, then use the same Drizzle schema and protection config as your application. The table needs a declared primary key (single or composite), the old columns and nullable encrypted storage. Keep the write registry private. The config is trusted executable code.
+
+```js
+// tsuifuda-migration.mjs
+import { db, schema, registry } from "./migration-runtime.mjs";
+import { protection } from "./protection.mjs";
+export default { db, schema, registry, protection };
+```
+
+```sh
+npx --no-install tsuifuda-drizzle migration preview --config ./tsuifuda-migration.mjs
+npx --no-install tsuifuda-drizzle migration encrypt --apply --config ./tsuifuda-migration.mjs
+```
+
+By default, both commands cover every table listed in the protection config, not every table in the database. Add `--table inquiries` only to limit the scope. The preview reads only counts from the selected database. Use a read-only connection if available. It stops on inconsistent storage or unsupported types or values, or a missing or mismatched primary key. Text, safe integers and booleans round-trip as their original types. Nullable columns can preserve SQL NULL without encryption, while an empty string is encrypted. The preview lists typed values by field and count, not their contents. The second command verifies those checks again and checks all selected tables before writing, then processes them in batches; rerun the same command after interruption to continue. Neither command deletes columns or plaintext. During the migration, pause old writes or route them through the protected store so they cannot leave stale encrypted values. Before removing plaintext, verify the converted records with an authorized device.
+
+For D1, run `createPlaintextMigration({ db, schema, registry, protection, table }).runBatch()` inside your trusted migration environment with its own bindings. It processes one batch and returns `more`, `done`, or `blocked`. Do not expose a public endpoint or add production access to a development machine just to run the CLI.
 
 ## SQLite / D1 adapter example
 
