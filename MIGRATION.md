@@ -18,7 +18,10 @@ Add nullable encrypted storage columns without changing the old columns. Enable 
 
 ```ts
 const protection = defineProtection(
-  { inquiries: ["name", "contact"] },
+  { inquiries: {
+    name: { type: "text", nullable: false },
+    contact: { type: "text", nullable: true },
+  } },
   { mirrorLegacyPlaintext: ["inquiries"] },
 );
 // In the existing Drizzle schema, keep name and contact and add:
@@ -63,6 +66,12 @@ export default { previous, desired, countRows: countMigrationRows };
 Provide a read-only `countRows(change)` that returns `{ plainRows, encryptedRows }` using database counts, not row contents. Count only affected rows, with no overlap: use the first number for rows still in plaintext and the second for rows with ciphertext in the previous layout. For an encryption-only table, return zero encrypted rows; for full removal, return zero plaintext rows. If a table mixes old and new ciphertext layouts, use a stored layout version or migration marker to count the old rows. Never substitute zero for an unknown count. Run with a read-only database connection when possible; the trusted config module itself is executable.
 
 Adding a field to an already encrypted row does not need an authorized device. Use `store.update` to encrypt the added value from its source without opening other fields. An addition alone does not supply a value for old rows. Removing protection to recover plaintext still requires an authorized device. A plan marks that requirement but does not produce plaintext. To carry out a new plaintext backfill, use the API below.
+
+## Draft a typed configuration from existing columns
+
+Export `{ schema, fields: { inquiries: ["name", "contact"] } }` from a temporary config and run `tsuifuda-drizzle migration draft-protection --config ./tsuifuda-protection-source.mjs`. This is a one-time input list. The command prints a typed configuration for review and does not edit the database or configuration files. It copies only supported literal defaults from the Drizzle columns. If an old column has already been removed, declare its known type and nullability explicitly rather than guessing from data.
+
+Before backfill, both preview and apply compare each field against the source Drizzle column and the actual database. If name, type, or nullability differs, migration stops; the CLI does not rename or coerce existing values. The encrypted record format is unchanged.
 
 ## Backfill plaintext with the CLI
 

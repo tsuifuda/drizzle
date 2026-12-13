@@ -18,7 +18,10 @@
 
 ```ts
 const protection = defineProtection(
-  { inquiries: ["name", "contact"] },
+  { inquiries: {
+    name: { type: "text", nullable: false },
+    contact: { type: "text", nullable: true },
+  } },
   { mirrorLegacyPlaintext: ["inquiries"] },
 );
 // 既存のDrizzleスキーマでは、nameとcontactを残して次を足す。
@@ -63,6 +66,12 @@ export default { previous, desired, countRows: countMigrationRows };
 `countRows(change)` には、行の中身を読まずにDBで件数だけを数える関数を渡します。`plainRows` は処理対象の平文行、`encryptedRows` は前の設定で暗号化され、処理対象になっている行です。重複させません。新規の暗号化だけなら暗号化済み行は0、保護を全解除するなら平文行は0を返します。同じテーブルに旧形式と新形式の暗号文が混在する場合は、形式の番号や移行済みの印を使って旧形式だけを数えます。不明な件数を0に置き換えないでください。設定ファイルは実行されるので、信頼できるファイルと読み取り専用のDB接続を使います。
 
 暗号化済みの行に項目を足すだけなら、復号を許可された端末は不要です。新項目の値を用意して `store.update` に渡すと、既存の暗号文はそのままで新項目だけを保存できます。保護を解除して平文を取り出すには、復号を許可された端末が必要です。ドライ実行では、その必要性を表示するだけで平文を出しません。既存の平文を暗号化する実際の処理は、下のAPIを使います。
+
+## 既存カラムから型付き設定を作る
+
+一時設定から `{ schema, fields: { inquiries: ["name", "contact"] } }` をエクスポートし、`tsuifuda-drizzle migration draft-protection --config ./tsuifuda-protection-source.mjs` を実行します。配列を使うのはこの一度きりの入力だけです。型付き設定案を出力するだけで、DBも設定ファイルも変更しません。Drizzleから引き継ぐ既定値は、対応する型の固定値だけです。旧列がすでにない場合は、元の型とNULL可否を明示し、データから推測しません。
+
+プレビューでも変換の実行直前でも、設定・元のDrizzleカラム・実DBが合うか確認します。名前、型、NULL可否が違う場合は止め、改名や型変換を自動では行いません。既存の暗号文の形式は変わりません。
 
 ## コマンドで既存の平文を暗号化する
 

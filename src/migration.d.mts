@@ -1,3 +1,4 @@
+import type { ProtectionConfig } from "./fields.mjs";
 import type { ProtectedPayload, ProtectedRegistry, ProtectedValue } from "./index.mjs";
 
 export type MigrationRevision = string | number;
@@ -36,8 +37,8 @@ export type ProtectionChange = {
 };
 export type ProtectionRowCounts = { plainRows: number; encryptedRows: number };
 export function planProtectedFieldsMigration(options: {
-  previous: Record<string, readonly [string, ...string[]]>;
-  desired: Record<string, readonly [string, ...string[]]>;
+  previous: ProtectionConfig;
+  desired: ProtectionConfig;
   countRows(change: ProtectionChange): Promise<ProtectionRowCounts> | ProtectionRowCounts;
 }): Promise<{ mode: "dry-run"; totalRows: number; changes: Array<ProtectionChange & ProtectionRowCounts & {
   affectedRows: number;
@@ -47,7 +48,7 @@ export function planProtectedFieldsMigration(options: {
 
 type BackfillDb = Pick<import("drizzle-orm/d1").DrizzleD1Database, "select"> |
   Pick<import("drizzle-orm/sqlite-proxy").SqliteRemoteDatabase, "select">;
-export function createPlaintextMigration<const Config extends Record<string, readonly [string, ...string[]]>>(options: {
+export function createPlaintextMigration<const Config extends ProtectionConfig>(options: {
   db: BackfillDb;
   schema: Record<string, unknown>;
   protection: Config;
@@ -58,13 +59,13 @@ export function createPlaintextMigration<const Config extends Record<string, rea
     warnings?: { field: string; type: "integer" | "boolean"; rows: number }[] }>;
   runBatch(options?: { limit?: number }): Promise<{ migrated: number; skipped: number } & (
     | { state: "done" | "more" }
-    | { state: "blocked"; reason: "primary-key-mismatch" | "storage-schema-mismatch" | "incomplete" | "invalid-plaintext" | "changed" | "read" | "encrypt" | "save" }
+    | { state: "blocked"; reason: "primary-key-mismatch" | "storage-schema-mismatch" | "source-db-schema-mismatch" | "incomplete" | "invalid-plaintext" | "changed" | "read" | "encrypt" | "save" }
   )>;
 }>;
 
 
 type VerificationCursor = Record<string, string | number | bigint>;
-export function createMigrationVerifier<const Config extends Record<string, readonly [string, ...string[]]>>(options: {
+export function createMigrationVerifier<const Config extends ProtectionConfig>(options: {
   db: BackfillDb;
   schema: Record<string, unknown>;
   protection: Config;
@@ -89,7 +90,7 @@ export function migrationDraftDigest(draft: MigrationDraft): Promise<string>;
 export function runCutoverJob(settings: {
   db: BackfillDb;
   schema: Record<string, unknown>;
-  protection: Record<string, readonly [string, ...string[]]>;
+  protection: ProtectionConfig;
   identifyTarget(): string | Promise<string>;
   applyCutover?(operation: { statements: string[]; target: string; reviewedSha256: string }): Promise<unknown>;
 }, options: { draft: MigrationDraft; reviewedSha256: string; expectedTarget: string }): Promise<{
@@ -99,3 +100,8 @@ export function runCutoverJob(settings: {
   target: string | null;
   reason?: string;
 }>;
+
+export function draftProtectionFromSchema(options: {
+  schema: Record<string, unknown>;
+  fields: Record<string, readonly [string, ...string[]]>;
+}): ProtectionConfig;

@@ -17,7 +17,10 @@ Drizzle ORM (SQLite / Cloudflare D1) と Tsuifuda Passkey Vault をつなぐ開�
 import { defineProtection } from "@tsuifuda/drizzle/fields";
 
 export const protection = defineProtection({
-  inquiries: ["name", "contact"],
+  inquiries: {
+    name: { type: "text", nullable: false },
+    contact: { type: "text", nullable: true },
+  },
 });
 ```
 
@@ -45,9 +48,11 @@ await store.save(schema.inquiries, {
 });
 ```
 
-未設定のテーブル、必須項目の不足やタイプミス、平文保存につながる定義はエラーにします。追加は `store.save`、編集は `store.update(table, id, changes)` を使います。暗号文がある行では、保護項目を一つだけ指定して更新でき、サーバーは既存値を復号しません。通常のDrizzle操作は自動で置き換えません。ブラウザでも `protection.inquiries` の項目名を使えます。
+未設定のテーブル、必須項目の不足やタイプミス、平文保存につながる定義はエラーにします。追加は `store.save`、編集は `store.update(table, id, changes)` を使います。暗号文がある行では、保護項目を一つだけ指定して更新でき、サーバーは既存値を復号しません。通常のDrizzle操作は自動で置き換えません。ブラウザでも `Object.keys(protection.inquiries)` で同じ項目名を使えます。
 
 暗号文の保存先は1カラムのまま、項目ごとに独立して暗号化します。項目を足すときは設定に追加して、その値だけを `store.update` に渡せば、既存の暗号文は変わりません。旧形式でまとめて暗号化した行も、元の暗号文をそのまま残して読み続けられます。新項目は保存後に読み出せます。既存項目の名前変更や保護解除は自動では行いません。
+
+保護設定では各項目に `type` と `nullable` を指定します。型は `text`、`integer`（安全に扱える整数）、`boolean` のみ。任意の `default` は新規保存で項目を省略した場合だけ使い、更新や既存データの変換には使いません。明示したNULLや空文字は省略ではありません。項目名の配列は保護設定として受け付けません。
 
 通常の保存処理では、文字列・安全に扱える整数・真偽値・NULLを扱えます。NULLは値なしの印として残すため、DBを見れば未入力だと分かり、その印に暗号文と同じ改ざん検知はありません。空文字は暗号化します。複合主キーの更新は `store.update(inquiries, { tenantId, number }, changes)` のように主キーの全項目を渡します。
 

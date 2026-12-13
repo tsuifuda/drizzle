@@ -9,6 +9,8 @@ import { defineProtectedFields, defineProtection } from "@tsuifuda/drizzle/field
 import { compareMigrationRows, createProtectedRowReader, openProtectedFields } from "@tsuifuda/drizzle/browser";
 import { combineThresholdPublicShares, createThresholdShare, makeThresholdContribution, openThresholdRecord } from "@tsuifuda/sdk/threshold";
 
+const textFields = (...names) => Object.fromEntries(names.map(name => [name, { type: "text", nullable: false }]));
+
 test("a consumer saves and opens selected Drizzle fields with the npm SDK", async () => {
   const device = createThresholdShare(), service = createThresholdShare();
   const publicKey = combineThresholdPublicShares(device.publicShare, service.publicShare);
@@ -56,7 +58,7 @@ test("a single configuration drives inserts and rejects omissions before SQL or 
   const customers = sqliteTable("customers", { id: text().primaryKey(), ...protectedColumns() });
   const notes = sqliteTable("notes", { id: text().primaryKey() });
   const schema = { inquiries, customers, notes };
-  const spec = defineProtection({ inquiries: ["name", "contact"], customers: ["address"] });
+  const spec = defineProtection({ inquiries: textFields("name", "contact"), customers: textFields("address") });
   assert.ok(Object.isFrozen(spec.inquiries));
   const service = createThresholdShare(), device = createThresholdShare();
   const publicKey = combineThresholdPublicShares(device.publicShare, service.publicShare);
@@ -77,8 +79,8 @@ test("a single configuration drives inserts and rejects omissions before SQL or 
       return { rows: statement.all(...params).map(row => Object.values(row)) };
     });
     const opts = { db, schema, protection: spec, registry };
-    assert.throws(() => createProtectedStore({ ...opts, protection: { inquiries: ["name"] } }), /missing/);
-    assert.throws(() => createProtectedStore({ ...opts, protection: { ...spec, typos: ["name"] } }), /not found/);
+    assert.throws(() => createProtectedStore({ ...opts, protection: { inquiries: textFields("name") } }), /missing/);
+    assert.throws(() => createProtectedStore({ ...opts, protection: { ...spec, typos: textFields("name") } }), /not found/);
     const plain = sqliteTable("inquiries", { id: text().primaryKey(), oldName: text("name"), ...protectedColumns() });
     assert.throws(() => createProtectedStore({ ...opts, schema: { inquiries: plain, customers } }), /does not match/);
     const store = createProtectedStore(opts);
@@ -99,7 +101,7 @@ test("a single configuration drives inserts and rejects omissions before SQL or 
     assert.equal(row.protectedRecordId, first.recordId);
     const session = { open: (key, id, envelope) =>
       openThresholdRecord(key, id, envelope, device.secret, makeThresholdContribution(service.secret, envelope.enc)) };
-    const reader = createProtectedRowReader(spec.inquiries);
+    const reader = createProtectedRowReader(Object.keys(spec.inquiries));
     assert.deepEqual(await reader.open(session, { ...row, publicKey }), { name: a.name, contact: a.contact });
   } finally { raw.close(); }
 });
@@ -125,15 +127,15 @@ test("legacy mirroring keeps NOT NULL columns working and never overwrites an in
     const registry = { configuration: async () => ({ vaultId: "example", publicKey }),
       register: async () => { duringWrite?.(); return !reject; } };
     assert.throws(() => createProtectedStore({ db, schema, registry,
-      protection: defineProtection({ inquiries: ["name", "contact"] }) }), /does not match/);
-    assert.throws(() => defineProtection({ inquiries: ["name"] }, { mirrorLegacyPlaintext: ["other"] }), /migration table/);
-    const protection = defineProtection({ inquiries: ["name", "contact"] }, { mirrorLegacyPlaintext: ["inquiries"] });
+      protection: defineProtection({ inquiries: textFields("name", "contact") }) }), /does not match/);
+    assert.throws(() => defineProtection({ inquiries: textFields("name") }, { mirrorLegacyPlaintext: ["other"] }), /migration table/);
+    const protection = defineProtection({ inquiries: textFields("name", "contact") }, { mirrorLegacyPlaintext: ["inquiries"] });
     const store = createProtectedStore({ db, schema, protection, registry });
     const row = id => raw.prepare("SELECT * FROM inquiries WHERE id=?").get(id);
     const session = { open: (key, id, envelope) =>
       openThresholdRecord(key, id, envelope, left.secret, makeThresholdContribution(right.secret, envelope.enc)) };
     const open = record => openProtectedFields(session, { publicKey, recordId: record.protected_record_id,
-      envelope: JSON.parse(record.protected_details) }, protection.inquiries);
+      envelope: JSON.parse(record.protected_details) }, Object.keys(protection.inquiries));
     reject = true;
     await assert.rejects(store.update(inquiries, "old", { contact: "not-written@example.invalid" }), /register/);
     assert.equal(row("old").contact, "before@example.invalid");
@@ -180,12 +182,12 @@ test("adding a field preserves both old layouts and opens only the requested cip
     const values = { name: "Sample Person", contact: "sample@example.invalid" };
     const grouped = await createProtectedFieldsWriter({ fields: names, registry })("legacy-id", values);
     await db.insert(inquiries).values({ id: "legacy", protectedRecordId: "legacy-id", protectedDetails: grouped });
-    const schema = { inquiries }, base = createProtectedStore({ db, schema, registry, protection: { inquiries: names } });
+    const schema = { inquiries }, base = createProtectedStore({ db, schema, registry, protection: { inquiries: textFields(...names) } });
     await base.save(inquiries, { id: "fields", ...values });
     const current = id => raw.prepare("SELECT * FROM inquiries WHERE id = ?").get(id);
     const parsed = id => JSON.parse(current(id).protected_details);
     const before = parsed("fields");
-    const store = createProtectedStore({ db, schema, registry, protection: { inquiries: [...names, "phone"] } });
+    const store = createProtectedStore({ db, schema, registry, protection: { inquiries: textFields(...names, "phone") } });
     const opened = [];
     const session = { open: (key, id, envelope) => {
       assert.equal(registered.get(id), envelope.enc);
@@ -243,7 +245,7 @@ test("composite keys and typed values work through backfill, save, update, and o
     const registered = new Map();
     const registry = { configuration: async () => ({ vaultId: "sample", publicKey }),
       register: async ({ recordId, enc }) => { registered.set(recordId, enc); return true; } };
-    const protection = defineProtection({ inquiries: ["note", "priority", "optedIn"] }, { mirrorLegacyPlaintext: ["inquiries"] });
+    const protection = defineProtection({ inquiries: { note:{type:"text",nullable:true,default:""}, priority:{type:"integer",nullable:true,default:0}, optedIn:{type:"boolean",nullable:true} } }, { mirrorLegacyPlaintext: ["inquiries"] });
     const options = { db, schema: { inquiries }, registry, protection };
     const migration = createPlaintextMigration({ ...options, table: "inquiries" });
     const preflight = await migration.preview();
@@ -253,6 +255,9 @@ test("composite keys and typed values work through backfill, save, update, and o
       {field: "priority", type:"integer", rows: 2}, {field: "optedIn", type:"boolean", rows: 2},
     ]);
     assert.equal((await migration.runBatch()).state, "blocked");
+    assert.equal(registered.size, 0);
+    const typedStore = createProtectedStore(options);
+    await assert.rejects(typedStore.update(inquiries, { tenant:"B", number:2 }, { note:"new" }), /Unsupported existing/);
     assert.equal(registered.size, 0);
     raw.exec("UPDATE inquiries SET opted_in=1 WHERE tenant='B' AND number=2");
     const baseline = await db.select({ tenant:inquiries.tenant, number:inquiries.number, note:inquiries.note,
@@ -278,13 +283,13 @@ test("composite keys and typed values work through backfill, save, update, and o
     const open = (tenant, number) => {
       const row = raw.prepare("SELECT * FROM inquiries WHERE tenant=? AND number=?").get(tenant, number);
       return openProtectedFields(session, { publicKey, recordId: row.protected_record_id,
-        envelope: JSON.parse(row.protected_details) }, protection.inquiries);
+        envelope: JSON.parse(row.protected_details) }, Object.keys(protection.inquiries));
     };
     assert.deepEqual(await open("A", 1), { note: "", priority: 42, optedIn: false });
     assert.deepEqual(await open("B", 1), { note: null, priority: null, optedIn: null });
     assert.deepEqual(await open("B", 2), { note: "123", priority: 123, optedIn: true });
     const rows = await db.select().from(inquiries);
-    const configuration = { before:baseline, after:[...rows].reverse(), fields:protection.inquiries,
+    const configuration = { before:baseline, after:[...rows].reverse(), fields:Object.keys(protection.inquiries),
       keyOf:row => [row.tenant,row.number], open:row => open(row.tenant,row.number) };
     const exact = await compareMigrationRows(configuration);
     assert.equal(exact.ok,true);
@@ -294,8 +299,11 @@ test("composite keys and typed values work through backfill, save, update, and o
     assert.equal(wrong.ok,false);
     assert.deepEqual([wrong.duplicates,wrong.extra,wrong.missing,wrong.mismatches.priority],[1,1,2,1]);
     const store = createProtectedStore(options);
-    await store.save(inquiries, { tenant:"A", number:2, note:"new", priority:0, optedIn:true });
-    assert.deepEqual(await open("A", 2), { note: "new", priority: 0, optedIn: true });
+    await store.save(inquiries, { tenant:"A", number:2, optedIn:true });
+    assert.deepEqual(await open("A", 2), { note: "", priority: 0, optedIn: true });
+    await store.save(inquiries, { tenant:"A", number:3, note:null, priority:null, optedIn:false });
+    assert.deepEqual(await open("A", 3), { note: null, priority: null, optedIn: false });
+    await assert.rejects(store.save(inquiries, { tenant:"A", number:4, priority:"0", optedIn:false }), /Unsupported/);
     await assert.rejects(store.update(inquiries, { tenant:"A" }, { priority:1 }), /primary key/);
     await assert.rejects(store.update(inquiries, { tenant:"A", number:1 }, { priority:"1" }), /Unsupported/);
     assert.equal((await store.update(inquiries, { tenant:"A", number:1 }, { priority:null, optedIn:true })).status, "updated");

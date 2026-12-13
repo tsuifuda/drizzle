@@ -8,13 +8,15 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { planProtectedFieldsMigration } from "@tsuifuda/drizzle/migration";
 
+const textFields = (...names) => Object.fromEntries(names.map(name => [name, { type: "text", nullable: true }]));
+
 test("plans added, removed and changed protection without inspecting row values", async () => {
   const asked = [];
   const calls = { contacts: { plainRows: 10, encryptedRows: 0 }, invoices: { plainRows: 2, encryptedRows: 5 },
     tickets: { plainRows: 0, encryptedRows: 4 } };
   const plan = await planProtectedFieldsMigration({
-    previous: { invoices: ["address", "name"], tickets: ["owner"], users: ["name", "email"] },
-    desired: { contacts: ["email"], invoices: ["name", "total"], users: ["email", "name"] },
+    previous: { invoices: textFields("address", "name"), tickets: textFields("owner"), users: textFields("name", "email") },
+    desired: { contacts: textFields("email"), invoices: textFields("name", "total"), users: textFields("email", "name") },
     countRows: scope => { asked.push(scope.table); return calls[scope.table]; },
   });
   assert.deepEqual(asked, ["contacts", "invoices", "tickets"]);
@@ -26,7 +28,7 @@ test("plans added, removed and changed protection without inspecting row values"
     ["reconfigure", ["total"], ["address"], 7, true]);
   assert.deepEqual([tickets.kind, tickets.removed, tickets.requiresAuthorizedDevice], ["decrypt", ["owner"], true]);
   await assert.rejects(planProtectedFieldsMigration({
-    previous: {}, desired: { contacts: ["email"] }, countRows: () => ({ plainRows: 0, encryptedRows: 3 }),
+    previous: {}, desired: { contacts: {email:{type:"text",nullable:true}} }, countRows: () => ({ plainRows: 0, encryptedRows: 3 }),
   }), /row counts/);
 });
 
@@ -43,7 +45,7 @@ test("the CLI counts rows using read-only SQLite and will not apply changes", as
     await writeFile(config, `
       import { DatabaseSync } from "node:sqlite";
       export default {
-        previous: { tickets: ["contact"] }, desired: { contacts: ["email"] },
+        previous: { tickets: {contact:{type:"text",nullable:true}} }, desired: { contacts: {email:{type:"text",nullable:true}} },
         countRows({ table, kind }) {
           const db = new DatabaseSync(${JSON.stringify(filename)}, { readOnly: true });
           try {
@@ -77,7 +79,7 @@ test("the CLI counts rows using read-only SQLite and will not apply changes", as
 
 test("adding an independently encrypted field does not require a device for existing rows", async () => {
   const { changes: [change] } = await planProtectedFieldsMigration({
-    previous: { inquiries: ["name"] }, desired: { inquiries: ["name", "phone"] },
+    previous: { inquiries: textFields("name") }, desired: { inquiries: textFields("name", "phone") },
     countRows: () => ({ plainRows: 0, encryptedRows: 24 }),
   });
   assert.deepEqual(change.added, ["phone"]);
@@ -121,7 +123,10 @@ test("the packaged CLI previews and backfills existing rows without rewriting or
       export default {
         db, schema: { inquiries, ...Object.fromEntries(many.map(name => [name, sqliteTable(name, {
           id: integer().primaryKey(), name: text(), ...protectedColumns({ nullable: true }),
-        })])) }, protection: { inquiries: ["name"], ...Object.fromEntries(many.map(name => [name, ["name"]])) },
+        })])) },
+        fields: { inquiries: ["name"] },
+        protection: { inquiries: { name: {type: process.env.BACKFILL_WRONG_TYPE ? "integer" : "text", nullable:true} },
+          ...Object.fromEntries(many.map(name => [name, {name:{type:"text",nullable:true}}])) },
         close: () => sqlite.close(),
         registry: {
           configuration: async () => ({ vaultId: "example", publicKey: ${JSON.stringify(publicKey)} }),
@@ -143,6 +148,19 @@ test("the packaged CLI previews and backfills existing rows without rewriting or
     const preview = run("preview");
     assert.equal(preview.status, 0, preview.stderr);
     assert.deepEqual(JSON.parse(preview.stdout), { table: "inquiries", fields: ["name"], pending: 2, incomplete: 0, invalidPlaintext: 0 });
+    assert.equal(get(1).protected_details, null);
+    const draft = run("draft-protection", [], {}, false);
+    // Draft generation takes only --config; use the actual CLI without report flags.
+    const generate = spawnSync(process.execPath, [cli, "migration", "draft-protection", "--config", config], { encoding: "utf8" });
+    assert.equal(draft.status, 2);
+    assert.equal(generate.status, 0, generate.stderr);
+    assert.deepEqual(JSON.parse(generate.stdout), { inquiries: { name:{ type:"text",nullable:true } } });
+    const wrongType = run("preview", [], { BACKFILL_WRONG_TYPE: "yes" });
+    assert.equal(wrongType.status, 1);
+    assert.deepEqual(JSON.parse(wrongType.stdout).mismatches, [
+      { field:"name", expected:{type:"integer",nullable:true}, actual:{type:"text",nullable:true} },
+    ]);
+    assert.equal(run("encrypt", ["--apply"], { BACKFILL_WRONG_TYPE: "yes" }).status, 1);
     assert.equal(get(1).protected_details, null);
     const plain = run("preview", [], { BACKFILL_PLAIN_DESTINATION: "yes" });
     assert.equal(plain.status, 1);

@@ -13,7 +13,7 @@ const inquiries = sqliteTable("inquiries", {
 const nullableStorage: typeof inquiries.$inferSelect.protectedDetails = null;
 void nullableStorage;
 const notes = sqliteTable("notes", { id: text().primaryKey() });
-const protection = defineProtection({ inquiries: ["name", "contact"] });
+const protection = defineProtection({ inquiries: { name:{type:"text",nullable:false}, contact:{type:"text",nullable:false} } });
 const args = { schema: { inquiries, notes }, protection, registry };
 const store = createProtectedStore({ db, ...args });
 createProtectedStore({ db: sqlite, ...args });
@@ -30,12 +30,24 @@ const transitionSchema = {
     ...protectedColumns({ nullable: true }),
   }),
 };
-const transition = defineProtection({ inquiries: ["name", "contact"] }, { mirrorLegacyPlaintext: ["inquiries"] });
+const transition = defineProtection({ inquiries: { name:{type:"text",nullable:false}, contact:{type:"text",nullable:false} } }, { mirrorLegacyPlaintext: ["inquiries"] });
 const transitionalStore = createProtectedStore({ db, registry, schema: transitionSchema, protection: transition });
 transitionalStore.save(transitionSchema.inquiries, { id: "x", status: "new", name: "fictional", contact: "x@example.invalid" });
 transitionalStore.update(transitionSchema.inquiries, "x", { contact: "updated@example.invalid" });
 // @ts-expect-error An unknown table cannot enable plaintext mirroring.
-defineProtection({ inquiries: ["name"] }, { mirrorLegacyPlaintext: ["other"] });
+defineProtection({ inquiries: { name:{type:"text",nullable:false} } }, { mirrorLegacyPlaintext: ["other"] });
+// @ts-expect-error Compatibility is a one-time draft; arrays are not a runtime configuration.
+defineProtection({ inquiries: ["name"] });
+// @ts-expect-error Integer defaults must be numbers.
+defineProtection({ inquiries: { priority:{type:"integer",nullable:false,default:"0"} } });
+const typed = createProtectedStore({ db, registry, schema:{ inquiries },
+  protection: defineProtection({ inquiries:{ priority:{type:"integer",nullable:false,default:0}, name:{type:"text",nullable:true} } }),
+});
+typed.save(inquiries, { id:"x",status:"new",name:null });
+// @ts-expect-error An integer is not a string.
+typed.update(inquiries, "x", {priority:"1"});
+// @ts-expect-error Nullable does not mean the field is optional on insert.
+typed.save(inquiries, {id:"x",status:"new"});
 
 import { createProtectedRowReader } from "@tsuifuda/drizzle/browser";
 declare const session: Parameters<ReturnType<typeof createProtectedRowReader>["open"]>[0];

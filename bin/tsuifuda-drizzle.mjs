@@ -3,10 +3,11 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { finishCommand, finishUsage } from "./cutover-command.mjs";
 import { defineProtection } from "../src/fields.mjs";
-import { createMigrationVerifier, createPlaintextMigration, planProtectedFieldsMigration } from "../src/migration.mjs";
+import { createMigrationVerifier, createPlaintextMigration, draftProtectionFromSchema, planProtectedFieldsMigration } from "../src/migration.mjs";
 
 const usage = `Usage:
 ${finishUsage}
+  tsuifuda-drizzle migration draft-protection --config FILE
   tsuifuda-drizzle migration verify --config ./tsuifuda-migration.mjs [--table NAME] [--batch-size N] [--require-not-null] [--json]
   tsuifuda-drizzle migration preview [--dry-run] --config ./tsuifuda-migration.mjs [--table NAME] [--json]
   tsuifuda-drizzle migration encrypt --apply --config ./tsuifuda-migration.mjs [--table NAME] [--batch-size N] [--json]`;
@@ -19,7 +20,7 @@ async function main(args) {
   }
   const input = new Map();
   const invalid = () => { console.error(usage); process.exitCode = 2; };
-  if (category !== "migration" || !["preview", "encrypt", "verify"].includes(command)) return invalid();
+  if (category !== "migration" || !["preview", "encrypt", "verify", "draft-protection"].includes(command)) return invalid();
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i];
     if (input.has(flag)) return invalid();
@@ -28,6 +29,8 @@ async function main(args) {
       input.set(flag, flags[++i]);
     } else return invalid();
   }
+  const draftProtection = command === "draft-protection";
+  if (draftProtection && (input.size !== 1 || !input.has("--config"))) return invalid();
   const verify = command === "verify", apply = command === "encrypt", table = input.get("--table"), json = input.has("--json");
   const limit = Number(input.get("--batch-size") ?? (verify ? 100 : 25));
   if (!input.has("--config") || (!verify && input.has("--require-not-null")) || (apply && (!input.has("--apply") || input.has("--dry-run") ||
@@ -37,6 +40,10 @@ async function main(args) {
   let settings;
   try {
     ({ default: settings } = await import(pathToFileURL(resolve(input.get("--config"))).href));
+    if (draftProtection) {
+      console.log(JSON.stringify(draftProtectionFromSchema(settings), null, 2));
+      return;
+    }
     if (verify) {
       await verifyStorage(settings, { table, limit, json, requireNotNull: input.has("--require-not-null") });
       return;
@@ -48,7 +55,8 @@ async function main(args) {
     printSettingsPlan(await planProtectedFieldsMigration(settings), json);
   } catch {
     // Driver errors may include query parameters. Do not print them.
-    console.error(table || apply || verify ? "Could not check or backfill the table. Check the database connection, schema and migration configuration." :
+    console.error(draftProtection ? "Could not draft typed protection. Check the supplied schema and field list." :
+      table || apply || verify ? "Could not check or backfill the table. Check the database connection, schema and migration configuration." :
       "Could not preview the encryption changes. Check the snapshots and the read-only row counter.");
     process.exitCode = 1;
   } finally {
@@ -129,6 +137,10 @@ async function backfill(settings, { apply, table, json, limit }) {
           (plan.fields ? ": " + plan.fields.join(", ") : "") + "." + storageHint(plan.reason));
         else console.log(plan.table + " (" + plan.fields.join(", ") + "): " + plan.pending + " pending; " +
           plan.incomplete + " incomplete; " + plan.invalidPlaintext + " with unsupported legacy values.");
+        for (const item of plan.mismatches ?? []) {
+          console.log("  " + plan.table + "." + item.field + ": configured " + formatField(item.expected) +
+            "; Drizzle " + formatField(item.actual) + ". Match the source definition.");
+        }
         if (plan.invalidFields) console.log("  Invalid columns: " + plan.invalidFields.join(", "));
         for (const warning of plan.warnings ?? []) console.log("  " + warning.field + ": " + warning.type +
           " (" + warning.rows + " non-NULL row(s)); restores the same type.");
@@ -141,7 +153,8 @@ async function backfill(settings, { apply, table, json, limit }) {
   if (blocked) {
     process.exitCode = 1;
     const problems = checked.filter(entry => entry.reason).map(({ plan, reason }) => ({ table: plan.table, reason,
-      ...((plan.invalidFields ?? plan.fields) ? { fields: plan.invalidFields ?? plan.fields } : {}) }));
+      ...((plan.invalidFields ?? plan.fields) ? { fields: plan.invalidFields ?? plan.fields } : {}),
+      ...(plan.mismatches ? { mismatches: plan.mismatches } : {}) }));
     console.log(json ? JSON.stringify({ state: "blocked", migrated: 0, problems }, null, 2) :
       "No rows were changed. Preflight failed: " + problems.map(p => p.table + " (" + p.reason + (p.fields ? ": " + p.fields.join(", ") : "") + ")" + storageHint(p.reason)).join(", "));
     return;
@@ -179,9 +192,12 @@ async function backfill(settings, { apply, table, json, limit }) {
     "Original plaintext was not removed. Rerun after resolving the issue." : "Original plaintext was not removed.");
   if (last.state === "blocked") process.exitCode = 1;
 }
+function formatField(spec) { return spec ? spec.type + (spec.nullable ? " nullable" : " NOT NULL") : "unsupported"; }
 function storageHint(reason) {
   if (reason === "invalid-storage") return " Use protectedColumns() with nullable migration storage in Drizzle.";
   if (reason === "storage-schema-mismatch") return " Apply the matching migration for both nullable TEXT storage columns.";
+  if (reason === "source-db-schema-mismatch") return " Apply the matching source schema before migrating.";
+  if (reason === "source-definition-mismatch") return " Match the Drizzle source definition; run preview for details.";
   return "";
 }
 function printSettingsPlan(plan, json) {

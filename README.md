@@ -17,7 +17,10 @@ Keep the SQL table name and the fields to encrypt in one file. Each protected ta
 import { defineProtection } from "@tsuifuda/drizzle/fields";
 
 export const protection = defineProtection({
-  inquiries: ["name", "contact"],
+  inquiries: {
+    name: { type: "text", nullable: false },
+    contact: { type: "text", nullable: true },
+  },
 });
 ```
 
@@ -45,7 +48,9 @@ await store.save(schema.inquiries, {
 });
 ```
 
-The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts and `store.update(table, id, changes)` for edits. You can update one protected field on a row that already has ciphertext. The write server never decrypts the old values. Ordinary Drizzle calls are not intercepted. The browser can read the same field list as `protection.inquiries`. Each field gets its own ciphertext in the same storage column. Add a field to the config and pass only that value to `store.update` to fill existing rows. The other ciphertext is unchanged. Older grouped records remain readable; adding a field wraps the unchanged group alongside the new field. Until the new value has been saved, don't request it as though it were present. Renaming an existing field is not the same as adding one; automatic rename and removal are not provided.
+The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts and `store.update(table, id, changes)` for edits. You can update one protected field on a row that already has ciphertext. The write server never decrypts the old values. Ordinary Drizzle calls are not intercepted. The browser can read the same field list as `Object.keys(protection.inquiries)`. Each field gets its own ciphertext in the same storage column. Add a field to the config and pass only that value to `store.update` to fill existing rows. The other ciphertext is unchanged. Older grouped records remain readable; adding a field wraps the unchanged group alongside the new field. Until the new value has been saved, don't request it as though it were present. Renaming an existing field is not the same as adding one; automatic rename and removal are not provided.
+
+Each protected field specifies `type` and `nullable`. Supported types are `text`, `integer` (safe JavaScript integers), and `boolean`. An optional literal `default` applies only to a new insert when the property is omitted. Explicit null and empty strings are not omissions. Updates and backfills do not apply defaults. Field-name arrays are not accepted for this configuration.
 
 The high-level store supports strings, safe integers, booleans, and null. Null is stored as an explicit marker, not an encrypted value: the absence of a value is visible in a database copy and that marker has no ciphertext authentication. Empty strings are encrypted. Composite-key updates take an object with all key properties, for example `store.update(inquiries, { tenantId, number }, changes)`.
 

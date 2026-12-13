@@ -40,7 +40,7 @@ test("reviewed cutover blocks wrong DB, drift, and incomplete data; cleanup rema
         id:integer().primaryKey(),email:text(),...protectedColumns({nullable:!process.env.STRICT_SCHEMA})
       }) };
       export default { db, schema, close:()=>sqlite.close(),
-        protection:{inquiries:process.env.CHANGE_PROTECTION ? ["name"] : ["email"]},
+        protection:{inquiries:{email:{type:"text",nullable:!process.env.CHANGE_PROTECTION}}},
         identifyTarget:()=>process.env.WRONG_TARGET ? "production-b" : "test-db",
         async applyCutover({statements,target}) {
           if (target !== "test-db") throw Error("unexpected target");

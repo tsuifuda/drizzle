@@ -1,3 +1,4 @@
+import type { ProtectedFieldValue, ProtectionConfig as Config } from "./fields.mjs";
 import type { ConvertCustomConfig, SQLiteCustomColumnBuilder } from "drizzle-orm/sqlite-core";
 
 export interface ProtectedEnvelope {
@@ -45,12 +46,12 @@ export function protectedColumns(options: { nullable: false }): {
 };
 
 type SQLiteTable = import("drizzle-orm/sqlite-core").SQLiteTable;
-type Config = Record<string, readonly [string, ...string[]]>;
-type ProtectedNames<T extends SQLiteTable, C extends Config> = C[Extract<T["_"]["name"], keyof C>][number];
-type ProtectedInsert<T extends SQLiteTable, C extends Config> =
+type TableFields<T extends SQLiteTable, C extends Config> = C[Extract<T["_"]["name"], keyof C>];
+type ProtectedNames<T extends SQLiteTable, C extends Config> = Extract<keyof TableFields<T, C>, string>;
+type ProtectedInsert<T extends SQLiteTable, C extends Config, F extends TableFields<T, C> = TableFields<T, C>> =
   Omit<T["$inferInsert"], "protectedDetails" | "protectedRecordId" | ProtectedNames<T, C>> &
-  { [K in ProtectedNames<T, C>]: K extends keyof T["$inferInsert"]
-    ? Extract<T["$inferInsert"][K], ProtectedValue> : ProtectedValue };
+  { [K in keyof F as "default" extends keyof F[K] ? never : K]: ProtectedFieldValue<F[K]> } &
+  { [K in keyof F as "default" extends keyof F[K] ? K : never]?: ProtectedFieldValue<F[K]> };
 export function createProtectedStore<const C extends Config>(options: {
   db: { insert<T extends SQLiteTable>(table: T): { values(row: T["$inferInsert"]): PromiseLike<unknown> } };
   schema: Record<string, unknown>;

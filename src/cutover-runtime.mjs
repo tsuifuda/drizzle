@@ -29,11 +29,11 @@ export function tablesFor({ schema, protection }) {
     if (matches.length !== 1) throw new Error("Configured table not found: " + name);
     const [table] = matches, columns = getTableColumns(table);
     if (!compatibleProtectedStorage(columns)) throw new Error("Invalid protected storage: " + name);
-    return { name, table, columns, fields: [...config[name]].sort(),
+    return { name, table, columns, fields: Object.keys(config[name]).sort(), definitions: config[name],
       storage: [columns.protectedRecordId.name, columns.protectedDetails.name] };
   });
 }
-export const configHash = tables => migrationDraftDigest(tables.map(({ name, storage, fields }) => [name, storage, fields]));
+export const configHash = tables => migrationDraftDigest(tables.map(({ name, storage, fields, definitions }) => [name, storage, fields.map(field => [field, definitions[field]])]));
 export async function catalog(db) {
   return db.select({ kind:sql`type`, name:sql`name`, owner:sql`tbl_name`, ddl:sql`sql` })
     .from(sql`sqlite_schema`);

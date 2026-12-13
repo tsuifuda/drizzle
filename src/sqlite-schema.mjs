@@ -62,3 +62,18 @@ export function physicalProtectedStorageMatches(actual, columns) {
     return item?.type?.trim().toUpperCase() === "TEXT" && Number(item.required) === Number(col.notNull);
   });
 }
+
+
+export function protectedColumnSpec(column) {
+  const type = columnType(column);
+  return type ? { type: type === "string" ? "text" : type, nullable: !column.notNull } : null;
+}
+
+export function protectedSourceMismatches(names, fields, columns) {
+  return names.flatMap(field => {
+    const expected = { type: fields[field].type, nullable: fields[field].nullable };
+    const actual = protectedColumnSpec(columns[field]);
+    return actual && actual.type === expected.type && actual.nullable === expected.nullable ? [] :
+      [{ field, expected, actual }];
+  });
+}

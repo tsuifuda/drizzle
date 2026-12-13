@@ -1,8 +1,8 @@
 import { and, count, eq, getTableColumns, getTableName, gt, is, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { createProtectedPayloadWriter } from "./index.mjs";
-import { columnType, compatibleProtectedStorage, inspectPhysicalTable, invalidColumnValue, keyMatch, physicalProtectedStorageMatches, rowKeys, sameColumnValue, validColumnValue, validKeyValue } from "./sqlite-schema.mjs";
-import { defineProtection } from "./fields.mjs";
+import { columnType, compatibleProtectedStorage, inspectPhysicalTable, invalidColumnValue, keyMatch, physicalProtectedStorageMatches, protectedColumnSpec, protectedSourceMismatches, rowKeys, sameColumnValue, validKeyValue } from "./sqlite-schema.mjs";
+import { defineProtectedFields, defineProtection, valueMatchesField } from "./fields.mjs";
 import { fieldFormat, parseProtectedPayload } from "./envelope.mjs";
 
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(id);
@@ -70,7 +70,12 @@ export async function planProtectedFieldsMigration({ previous, desired, countRow
   const changes = [];
   let totalRows = 0;
   for (const table of tables) {
-    const currentFields = [...(before[table] ?? [])].sort(), nextFields = [...(after[table] ?? [])].sort();
+    const currentFields = Object.keys(before[table] ?? {}).sort(), nextFields = Object.keys(after[table] ?? {}).sort();
+    if (currentFields.some(field => nextFields.includes(field) &&
+        (before[table][field].type !== after[table][field].type ||
+         before[table][field].nullable !== after[table][field].nullable))) {
+      throw new Error("Changing the type or nullability of an existing protected field is not supported");
+    }
     const added = nextFields.filter(field => !currentFields.includes(field));
     const removed = currentFields.filter(field => !nextFields.includes(field));
     if (!added.length && !removed.length) continue;
@@ -91,11 +96,30 @@ export async function planProtectedFieldsMigration({ previous, desired, countRow
 }
 
 
+/** Generate a draft from explicit field names and the application's existing plaintext schema. */
+export function draftProtectionFromSchema({ schema, fields } = {}) {
+  if (!schema || !fields || typeof fields !== "object" || Array.isArray(fields)) throw new TypeError("Expected schema and field lists");
+  const tables = [...new Set(Object.values(schema))].filter(table => is(table, SQLiteTable));
+  return defineProtection(Object.fromEntries(Object.entries(fields).map(([name, list]) => {
+    if (!Array.isArray(list)) throw new TypeError("Expected a list of fields: " + name);
+    const matches = tables.filter(table => getTableName(table) === name);
+    if (matches.length !== 1) throw new TypeError("Table not found in schema: " + name);
+    const columns = getTableColumns(matches[0]);
+    const keys = rowKeys(matches[0], columns);
+    return [name, Object.fromEntries(defineProtectedFields(...list).map(field => {
+      const column = columns[field], spec = protectedColumnSpec(column);
+      if (!spec || keys.some(key => key.column === column)) throw new TypeError("Unsupported source column: " + name + "." + field);
+      return [field, { ...spec, ...(column.default !== undefined && valueMatchesField(spec, column.default)
+        ? { default: column.default } : {}) }];
+    }))];
+  })));
+}
+
 /** One table, with supported scalar source properties and nullable encrypted storage.
  * Designed for a trusted migration process, not a public route.
  */
 export function createPlaintextMigration({ db, schema, protection, registry, table: name } = {}) {
-  const names = defineProtection(protection)[name];
+  const fields = defineProtection(protection)[name], names = fields && Object.keys(fields);
   const tables = [...new Set(Object.values(schema ?? {}))].filter(table =>
     is(table, SQLiteTable) && getTableName(table) === name);
   if (typeof db?.select !== "function" || !names || tables.length !== 1) {
@@ -114,6 +138,12 @@ export function createPlaintextMigration({ db, schema, protection, registry, tab
       !keys.length ? { reason: "unsupported-primary-key" } : { reason: "invalid-storage" };
     throw error;
   }
+  const mismatches = protectedSourceMismatches(names, fields, source);
+  if (mismatches.length) {
+    const error = new TypeError("Source field definitions do not match protection configuration");
+    error.migrationIssue = { reason: "source-definition-mismatch", fields: mismatches.map(item => item.field), mismatches };
+    throw error;
+  }
   const keyFields = Object.fromEntries(keys.map(({ key, column }) => [key, column]));
   const empty = and(isNull(destination), isNull(destinationId));
   const partial = or(and(isNull(destination), isNotNull(destinationId)), and(isNotNull(destination), isNull(destinationId)));
@@ -128,15 +158,21 @@ export function createPlaintextMigration({ db, schema, protection, registry, tab
     const actual = await inspectPhysicalTable(db, name);
     const primary = actual.filter(item => Number(item.primary) > 0);
     if (primary.length !== keys.length || keys.some(({ column }) => !primary.some(item => item.name === column.name))) {
-      return "primary-key-mismatch";
+      return { reason: "primary-key-mismatch" };
     }
-    if (!physicalProtectedStorageMatches(actual, cols)) return "storage-schema-mismatch";
+    if (!physicalProtectedStorageMatches(actual, cols)) return { reason: "storage-schema-mismatch" };
+    const different = names.filter(field => {
+      const info = actual.find(column => column.name === source[field].name);
+      const type = fields[field].type === "text" ? "TEXT" : "INTEGER";
+      return !info || info.type?.trim().toUpperCase() !== type || Boolean(Number(info.required)) !== !fields[field].nullable;
+    });
+    if (different.length) return { reason: "source-db-schema-mismatch", fields: different };
   }
   async function preview() {
     const issue = await checkPhysicalSchema();
     if (issue) {
       const error = new TypeError("Database schema does not match the Drizzle definition");
-      error.migrationIssue = { reason: issue };
+      error.migrationIssue = issue;
       throw error;
     }
     const pending = await tally(empty);
@@ -167,7 +203,7 @@ export function createPlaintextMigration({ db, schema, protection, registry, tab
     let rows;
     try {
       const issue = await checkPhysicalSchema();
-      if (issue) return result("blocked", issue);
+      if (issue) return result("blocked", issue.reason);
       const [broken] = await db.select({ one: sql`1` }).from(table).where(partial).limit(1);
       if (broken) return result("blocked", "incomplete");
       // Completed rows never qualify again, so the database itself is the resume point.
@@ -176,7 +212,7 @@ export function createPlaintextMigration({ db, schema, protection, registry, tab
     } catch { return result("blocked", "read"); }
     if (rows.some(row => row.invalid || keys.some(({ key, column }) =>
       !validKeyValue(column, row.ids[key])) ||
-      names.some(field => !validColumnValue(source[field], row.sources[field])))) return result("blocked", "invalid-plaintext");
+      names.some(field => !valueMatchesField(fields[field], row.sources[field])))) return result("blocked", "invalid-plaintext");
     for (const { ids, sources } of rows) {
       const recordId = crypto.randomUUID();
       let payload;
@@ -203,7 +239,7 @@ export function createPlaintextMigration({ db, schema, protection, registry, tab
 
 /** Inspect storage only. No Relay, passkey, decryption, or writes are needed. */
 export function createMigrationVerifier({ db, schema, protection, table: name } = {}) {
-  const names = defineProtection(protection)[name];
+  const fields = defineProtection(protection)[name], names = fields && Object.keys(fields);
   const tables = [...new Set(Object.values(schema ?? {}))].filter(table =>
     is(table, SQLiteTable) && getTableName(table) === name);
   if (!names || tables.length !== 1 || typeof db?.select !== "function") {
