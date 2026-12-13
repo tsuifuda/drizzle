@@ -12,6 +12,18 @@ const repairWindow = 5 * 60 * 1000;
 const checkpointWindow = 24 * 60 * 60 * 1000;
 const identifier = /^[a-zA-Z0-9_.-]{1,128}$/;
 const keyId = value => typeof value === "string" && identifier.test(value);
+const isSignature = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function receiptEntries(raw) {
+  if (raw === null) return {};
+  if (isSignature(raw)) return {legacy:raw};
+  let entries;
+  try { entries = JSON.parse(raw); } catch { throw fail("invalid-row"); }
+  if (!entries || Object.getPrototypeOf(entries) !== Object.prototype ||
+      Object.entries(entries).some(([key, value]) => (key !== "legacy" && !isSignature(key)) || !isSignature(value))) {
+    throw fail("invalid-row");
+  }
+  return entries;
+}
 const quote = name => '"' + name.replaceAll('"', '""') + '"';
 const findColumn = (schema, name) => schema.find(col => col.name === name);
 const sqlType = spec => spec.type === "text" ? "TEXT" : "INTEGER";
@@ -121,7 +133,9 @@ export function createUnprotectionHandler(settings) {
   }
   const destinations = Object.fromEntries(requested.map(field => [field, columns[field]]));
   const marker = columns[receipt];
-  if (columnType(marker) !== "string" || marker.name !== receiptSql || marker.notNull ||
+  const usedColumns = [receiptSql, columns.protectedRecordId.name, columns.protectedDetails.name, ...keysNames(selected),
+    ...Object.values(destinations).map(col => col?.name)].filter(Boolean).map(name => name.toLowerCase());
+  if (new Set(usedColumns).size !== usedColumns.length || columnType(marker) !== "string" || marker.name !== receiptSql || marker.notNull ||
       requested.some(field => {
         const col = destinations[field];
         return !col || (spec[field].type === "text" ? "string" : spec[field].type) !== columnType(col) ||
@@ -135,6 +149,13 @@ export function createUnprotectionHandler(settings) {
   const readSelection = { ids: keyColumns, id: idColumn, raw: sql`${bodyColumn}`, marker,
     plain: destinations, invalid: sql`case when ${rawInvalid} then 1 else 0 end` };
   const definition = requested.map(field => [field, spec[field].type, spec[field].nullable]);
+  const partial = requested.length < Object.keys(spec).length;
+  let receiptSlot;
+  const slot = () => receiptSlot ??= crypto.subtle.digest("SHA-256", encode(requested)).then(hex);
+  const getReceipt = async row => {
+    const entries = receiptEntries(row.marker);
+    return entries[await slot()] ?? entries.legacy;
+  };
   const stableKeys = ids => keys.map(({key}) => ids[key]);
   const validKeys = ids => ids && typeof ids === "object" && Object.keys(ids).length === keys.length &&
     keys.every(({key,column}) => Object.hasOwn(ids,key) && validKeyValue(column, ids[key]));
@@ -147,7 +168,11 @@ export function createUnprotectionHandler(settings) {
     }
   };
   const sign = async sequence => hex(await crypto.subtle.sign("HMAC", authKey, encode(sequence)));
-  const signed = (kind,row) => [kind, name, campaign, publicKey, definition, stableKeys(row.ids), row.id, row.raw];
+  const legacySigned = (kind,row) => [kind, name, campaign, publicKey, definition, stableKeys(row.ids), row.id, row.raw];
+  // Ignore changes to unselected field ciphertext for independent, field-wise envelopes.
+  // A legacy grouped envelope still has to be authenticated as a whole.
+  const signed = (kind,row) =>
+    legacySigned(kind+"-selected-fields", {...row,raw:JSON.stringify(envelopeFor(row))});
   const ticketFor = (row,actor,expires,mode) => [...signed(mode === "compare" ? "compare-ticket-v1" : "ticket-v1",row), actor.subject, actor.deviceId, expires,
     requested.map(field => row.plain[field])];
   const repairTicketFor = (row,actor,expires,values,reviewed=false) =>
@@ -180,13 +205,13 @@ export function createUnprotectionHandler(settings) {
     if (!Number.isSafeInteger(data?.until) || data.until<Date.now() || !validKeys(data.ids)) throw fail("invalid-checkpoint",409);
     return data;
   }
-  const rowSnapshot=row=>sign([...signed("checkpoint-row-v1",row),row.marker,requested.map(field=>row.plain[field])]);
+  const rowSnapshot=async row=>sign([...signed("checkpoint-row-v1",row),await getReceipt(row)??null,requested.map(field=>row.plain[field])]);
   const sourceSnapshot=row=>sign(signed("checkpoint-source-v1",row));
   async function resumeState(actor,row,token) {
     const checkpoint=await openCheckpoint(actor,"row",token);
     if (stableKeys(checkpoint.ids).some((value,i)=>!Object.is(value,stableKeys(row.ids)[i])) ||
         checkpoint.source!==await sourceSnapshot(row)) return "changed";
-    if (row.marker===checkpoint.result && checkpoint.result===await receiptFor(row,row.plain)) return "done";
+    if (await getReceipt(row)===checkpoint.result && checkpoint.result===await receiptFor(row,row.plain)) return "done";
     if (checkpoint.snapshot!==await rowSnapshot(row)) return "changed";
     return "ready";
   }
@@ -211,9 +236,11 @@ export function createUnprotectionHandler(settings) {
     if (!keyId(row.id) || typeof row.raw !== "string" || row.invalid) throw fail("invalid-row");
   }
   async function currentStatus(row) {
-    if (row.marker === null) return "pending";
-    if (row.marker === await receiptFor(row,row.plain)) return "done";
-    return "review";
+    const entries = receiptEntries(row.marker), scoped = entries[await slot()];
+    if (scoped !== undefined) return scoped === await receiptFor(row,row.plain) ? "done" : "review";
+    if (entries.legacy === undefined) return "pending";
+    const old = await sign([...legacySigned("receipt-v1",row),requested.map(field=>row.plain[field])]);
+    return entries.legacy === old ? "done" : "review";
   }
   function envelopeFor(row) {
     let payload;
@@ -261,7 +288,7 @@ export function createUnprotectionHandler(settings) {
       const fields=requested.filter(field => !Object.is(row.plain[field],input.values[field]));
       const outcome={state:fields.length?"different":"match"};
       // An absent destination on a pending row is normal, not an overwrite to authorize.
-      const needsRepair=row.marker!==null ? fields.length>0 || await currentStatus(row)==="review" :
+      const needsRepair=await getReceipt(row)!==undefined ? fields.length>0 || await currentStatus(row)==="review" :
         fields.some(field => row.plain[field]!==null);
       if (needsRepair && typeof authorizeRepair==="function" &&
           await authorizeRepair(request,repairContext(actor,row))===true &&
@@ -277,12 +304,15 @@ export function createUnprotectionHandler(settings) {
     if (!repairing && requested.some(field => row.plain[field] !== null && !Object.is(row.plain[field],input.values[field]))) throw fail("conflict");
     const copy = Object.fromEntries(requested.map(field => [field,input.values[field]]));
     const tagged = await receiptFor(row,copy);
+    const entries = receiptEntries(row.marker);
+    entries[await slot()] = tagged;
+    const nextMarker = JSON.stringify(entries);
     const onlyOne = sql`(${db.select({n:sql`count(*)`}).from(table).where(match)}) = 1`;
-    const changed = await db.update(table).set({ ...copy, [receipt]:tagged })
-      .where(and(match,onlyOne,sameBytes(idColumn,row.id),sameBytes(bodyColumn,row.raw),sameBytes(marker,repairing?row.marker:null),
+    const changed = await db.update(table).set({ ...copy, [receipt]:nextMarker })
+      .where(and(match,onlyOne,sameBytes(idColumn,row.id),sameBytes(bodyColumn,row.raw),sameBytes(marker,row.marker),
         ...requested.map(field => sameColumnValue(destinations[field],row.plain[field]))))
       .returning({marker,plain:destinations});
-    if (changed.length !== 1 || changed[0].marker !== tagged ||
+    if (changed.length !== 1 || changed[0].marker !== nextMarker ||
         requested.some(field => !Object.is(changed[0].plain[field],copy[field]))) throw fail("conflict");
     return {state:"done"};
   }
@@ -320,6 +350,7 @@ export function createUnprotectionHandler(settings) {
       const counts = {pending:0,done:0,review:0};
       for (const row of rows) {
         await ensureRow(request,actor,row);
+        const envelope = envelopeFor(row);
         if (!recheck) {
           const status = await currentStatus(row);
           counts[status]++;
@@ -328,11 +359,11 @@ export function createUnprotectionHandler(settings) {
           if (status === "done" || input.action === "audit") continue;
         }
         const expires = Date.now()+120000;
-        jobs.push({ids:row.ids,recordId:row.id,envelope:envelopeFor(row),expires,
+        jobs.push({ids:row.ids,recordId:row.id,envelope,expires,
           ticket:await sign(ticketFor(row,actor,expires,recheck ? "compare" : "write"))});
       }
       const nextCursor = rows.length === limit ? rows.at(-1).ids : null;
-      if (preview) return response({table:name,fields:requested,...counts,canCompare,cursor:nextCursor});
+      if (preview) return response({table:name,fields:requested,...(partial?{partial:true}:{}),...counts,canCompare,cursor:nextCursor});
       return response({scanned:rows.length,pending:counts.pending,rows:jobs,
         publicKey:input.action === "next" || recheck ? publicKey : undefined,cursor:nextCursor,
         ...((input.action==="next"||recheck) ? { checkpoint:nextCursor===null?null:await sealCheckpoint(actor,input.action,{ids:nextCursor}) } : {})});

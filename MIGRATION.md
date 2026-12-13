@@ -169,6 +169,14 @@ For multiple tables in the same vault, mount a separate, scoped handler for each
 
 Before final cutover, stop scoped writers that could leave ciphertext and the restored values out of sync, and rerun the check. A changed record, differing non-NULL existing value, authorization failure or type mismatch stops the operation instead of overwriting that record. A restored NULL can be successful; the receipt records completion separately. If a request disconnects, recheck before retrying instead of assuming the write failed. Investigate conflicts before clearing receipts or values.
 
+### Stop protecting only some fields
+
+For example, to restore email addresses only, use `table: "inquiries", fields: ["email"]` in both the draft config and the handler. Use the **current** protection definition, including email. The draft prepares only that destination and the shared receipt column if it is missing. The widget compares and saves only the selected fields. It does not change the other destination columns or the original ciphertext. Old grouped ciphertext is decrypted as a group in browser memory, but only the selected values are sent to the app server.
+
+Run one reviewed scope at a time per table. Reruns skip completed rows for the same selection, including restored NULLs. Different selections have separate completion records. If an older unscoped receipt cannot be verified for the current selection, compare and review the row instead of clearing the receipt. Finish in-flight runs before upgrading the widget and handler together. If an old checkpoint is rejected, refresh and restart without clearing database receipts.
+
+After saving and comparing, stop conflicting writers and deploy the read and write switch together. Remove **only** `email` from the application's protection settings and browser reader, and use the restored column as a regular Drizzle field. Keep the protected storage columns and the settings for the remaining fields. Verify existing rows, new inserts and edits before disabling the temporary endpoint. Do not drop the shared encrypted column. Old ciphertext is retained for recovery; removing a single field from a legacy grouped envelope requires rebuilding it.
+
 A successful check leaves the application on ciphertext. The application owner reviews results and independently approves the change to read and write plaintext, any final constraints, and the later removal of ciphertext or receipts. Disable the temporary admin route when done. The bundled handler supports the widget; no public operation API is provided in this version.
 
 ## SQLite / D1 adapter example

@@ -119,7 +119,7 @@ const server=createServer(async (req,res)=>{
         origin,publicKey,authKey:authenticatorKey,authorize:()=>({subject:"fixture-admin",deviceId:enrollment.deviceId}),
         authorizeComparison:()=>true,authorizeRepair:()=>true,authorizeRepairDetail:()=>true,authorizeRow:()=>true,scope:()=>sql`1 = 1` };
       handler=createUnprotectionHandler({...settings,table:"contacts",campaign:"fixture"});
-      ordersHandler=createUnprotectionHandler({...settings,table:"orders",campaign:"fixture-orders",path:"/admin/tsuifuda-orders"});
+      ordersHandler=createUnprotectionHandler({...settings,table:"orders",fields:["email"],campaign:"fixture-orders",path:"/admin/tsuifuda-orders"});
       for (const [name,table] of Object.entries(emptyTables)) {
         const path="/admin/"+name;
         emptyHandlers.set(path,createUnprotectionHandler({...settings,schema:{[name]:table},protection:{[name]:fields},table:name,campaign:name,path}));
@@ -308,7 +308,7 @@ try {
   const seedOrders=raw.prepare("INSERT INTO orders (id,email,phone,name,protected_record_id,protected_details) VALUES (?,?,?,?,?,?)");
   for (let i=7;i<=10;i++){
     const id="order-"+i,expected={email:"order@example.invalid",phone:"200-1",name:"Order holder"};
-    seedOrders.run(i,"old-order@example.invalid",expected.phone,expected.name,id,JSON.stringify(await encrypted(id,expected)));
+    seedOrders.run(i,"old-order@example.invalid","Leave this phone untouched",expected.name,id,JSON.stringify(await encrypted(id,expected)));
   }
   await until(()=>js("!("+recheckButton+").disabled"),"ready for multi-page comparison");
   const simulateBackground=()=>js(`(() => {
@@ -449,6 +449,8 @@ try {
   assert.equal(actions.get("repair")-repairAttempts,28);
   assert.equal(actions.get("recheck"),rechecksBefore);
   assert.equal(raw.prepare("SELECT email FROM orders WHERE id=8").get().email,"order@example.invalid");
+  assert.equal(raw.prepare("SELECT phone FROM orders WHERE id=8").get().phone,"Leave this phone untouched");
+  assert.match(await js("fixtureRoot.querySelector('.field-scope').textContent"),/Fields to restore: orders \(email\)/);
   assert.equal(raw.prepare("SELECT phone FROM contacts WHERE id=27").get().phone,"newer");
   assert.equal(await signCount(),previous+6);
   assert.equal(await js("fixtureRoot.querySelector('fieldset').hidden"),true);

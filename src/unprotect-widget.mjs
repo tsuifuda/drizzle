@@ -6,7 +6,7 @@ const strings = {
     writes:"Changes the database", readOnly:"Does not change the database",
     nothingToSave:"No records are waiting to be saved.", saveNeedsReview:"Review the records that may have changed before saving.",
     warning:"Save decrypted values to columns already prepared. This does not add columns or switch the application to plaintext.",
-    confirm:"Save the decrypted values as plaintext.", checking:"Checking scope…",
+    confirm:"Save the decrypted values as plaintext.", selectedFields:"Fields to restore", checking:"Checking scope…",
     start:"Authenticate and save", pause:"Pause", resume:"Authenticate and resume", again:"Refresh counts", refreshing:"Refreshing counts…",
     scope:(data)=>(data.snapshots.length>1?data.snapshots.length+" tables":data.table+" · "+data.fields.join(", "))+" · "+data.pending+" pending / "+data.done+" written back / "+data.review+" need review",
     hideValues:"Hide values", resumeWork:"Resume with passkey", reopenWork:"Show results with passkey", restartWork:"Clear resume information",
@@ -49,7 +49,7 @@ const strings = {
     writes:"DBを変更する", readOnly:"DBを変更しない",
     nothingToSave:"未保存の行はありません。", saveNeedsReview:"保存後に変更された可能性がある行を、先に確認してください。",
     warning:"復号した値を、用意済みの保存先に平文で保存します。この操作ではカラムの追加やアプリの切り替えは行いません。",
-    confirm:"復号した値を平文で保存する", checking:"対象データを確認中…", start:"認証して平文で保存",
+    confirm:"復号した値を平文で保存する", selectedFields:"平文に戻す項目", checking:"対象データを確認中…", start:"認証して平文で保存",
     pause:"一時停止", resume:"再認証して保存を再開", again:"件数を更新", refreshing:"件数を更新中…",
     scope:(data)=>(data.snapshots.length>1?"対象 "+data.snapshots.length+"テーブル":data.table+"・"+data.fields.join("、"))+"｜未保存 "+data.pending+"件／平文保存済み "+data.done+"件／要確認 "+data.review+"件",
     hideValues:"値を隠す", resumeWork:"パスキーで再開", reopenWork:"パスキーで結果を開く", restartWork:"再開情報を消す",
@@ -240,6 +240,9 @@ export function registerUnprotectWidget() {
       refresh.setAttribute("aria-label",s.again);
       pause.className="pause";
       const scopeHeader=make("div"); scopeHeader.className="scope"; scopeHeader.append(summary,refresh);
+      const fieldScope=make("p");
+      fieldScope.hidden=true;
+      fieldScope.className="field-scope";
       const comparisonPanel=make("div"), savePanel=make("div"), saveReason=make("p"), operationOptions=make("div");
       comparisonPanel.className="operation-option comparison";savePanel.className="operation-option save-option";
       operationOptions.className="operation-options";
@@ -300,7 +303,7 @@ export function registerUnprotectWidget() {
       repairArea.append(repairTitle,tablePicker,repairBar,confirmBox,pageNav,tableWindow,emptyTable);
       resultZone.append(resultHeader,progressArea,status,lockPanel,resultSubhead,repairArea);
       controls.append(start);
-      wrap.append(title,scopeHeader,operationOptions,resultZone);
+      wrap.append(title,scopeHeader,fieldScope,operationOptions,resultZone);
       const root = this.#root;
       root.replaceChildren(style,wrap);
 
@@ -411,7 +414,7 @@ export function registerUnprotectWidget() {
               for (const key of Object.keys(local)) local[key]+=result[key];
               cursor=result.cursor;
             } while (cursor!==null);
-            snapshots.push({table:result.table,fields:result.fields,canCompare:result.canCompare,...target,...local,
+            snapshots.push({table:result.table,fields:result.fields,partial:result.partial===true,canCompare:result.canCompare,...target,...local,
               total:local.pending+local.done+local.review});
             for (const key of Object.keys(local)) counts[key]+=local[key];
           }
@@ -430,6 +433,10 @@ export function registerUnprotectWidget() {
             if (!locked) lock();
           }
           summary.textContent=s.scope(preview);
+          const partial=snapshots.filter(item=>item.partial);
+          fieldScope.hidden=!partial.length;
+          fieldScope.textContent=partial.length?s.selectedFields+": "+partial.map(item=>
+            item.table+" ("+item.fields.join(", ")+")").join(" · "):"";
           const unchanged=previous && JSON.stringify(previous.snapshots)===JSON.stringify(snapshots);
           status.textContent=locked ? lockMessage() :
             keepUnchangedStatus && unchanged && previousStatus!==s.blocked ? previousStatus :

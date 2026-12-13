@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { eq } from "drizzle-orm";
 import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
-import { createProtectedPayloadWriter, protectedColumns } from "@tsuifuda/drizzle";
+import { createProtectedPayloadWriter, createProtectedStore, protectedColumns } from "@tsuifuda/drizzle";
 import { openProtectedFields } from "@tsuifuda/drizzle/browser";
 import { createUnprotectionHandler, draftUnprotection } from "@tsuifuda/drizzle/unprotect";
 import { combineThresholdPublicShares,createThresholdShare,makeThresholdContribution,openThresholdRecord } from "@tsuifuda/sdk/threshold";
@@ -63,7 +63,7 @@ test("approved terminal restores selected fields in batches without replacing co
     assert.equal((await run({action:"preview"},{origin:"https://other.invalid"})).status,403);
     const expectPreview=async(pending,done,review)=>{
       const preview=await run({action:"preview"});
-      assert.deepEqual(preview,{status:200,table:"contacts",fields:["email","score"],pending,done,review,canCompare:true,cursor:null});
+      assert.deepEqual(preview,{status:200,table:"contacts",fields:["email","score"],partial:true,pending,done,review,canCompare:true,cursor:null});
     };
     await expectPreview(6,0,0);
     const initial=await run({action:"next"});
@@ -218,5 +218,52 @@ test("approved terminal restores selected fields in batches without replacing co
     dbRaw.exec("UPDATE contacts SET score=77 WHERE tenant='A' AND id=1");
     assert.equal((await run(apply)).state,"done");
     assert.equal((await open(bookmark)).state,"done");
+
+    // An existing single-signature receipt still identifies a completed row for the same scope.
+    const originalRow=dbRaw.prepare("SELECT * FROM contacts WHERE id=6").get();
+    const oldReceipt=Buffer.from(await crypto.subtle.sign("HMAC",authKey,new TextEncoder().encode(JSON.stringify([
+      "receipt-v1","contacts",settings.campaign,publicKey,[["email","text",true],["score","integer",false]],["A",6],
+      originalRow.protected_record_id,originalRow.protected_details,[originalRow.email,originalRow.score],
+    ])))).toString("hex");
+    const setMarker=dbRaw.prepare("UPDATE contacts SET tsuifuda_unprotect_receipt=? WHERE id=6");
+    setMarker.run(oldReceipt);
+    assert.equal((await run({action:"preview"})).done,6);
+    setMarker.run(originalRow.tsuifuda_unprotect_receipt);
+
+    // Run a second subset on the same rows and receipt column. Neither job owns the other fields.
+    handle=createUnprotectionHandler({...settings,fields:["score"],campaign:"score-only"});
+    const part=(await run({action:"next"})).rows[0];
+    assert.deepEqual(Object.keys(part.envelope.fields),["score"]);
+    assert.equal((await run({action:"write",ids:part.ids,ticket:part.ticket,expires:part.expires,values:{score:1,email:null}})).status,400);
+    assert.equal((await run({action:"write",ids:part.ids,ticket:part.ticket,expires:part.expires,values:{score:1}})).state,"done");
+    const marker=dbRaw.prepare("SELECT tsuifuda_unprotect_receipt AS receipt FROM contacts WHERE id=1").get().receipt;
+    assert.equal(Object.keys(JSON.parse(marker)).length,2);
+    handle=createUnprotectionHandler(settings);
+    assert.equal((await run({action:"preview"})).done,6);
+
+    // Cut over just email and score. Ordinary writes use plaintext columns for those
+    // fields, while using the original row and vault to encrypt and open notes.
+    const store=createProtectedStore({db,schema:{contacts},protection:{contacts:{notes:protection.contacts.notes}},registry:{
+      configuration:async()=>({vaultId:"tenant-test",publicKey}),register:async x=>{permitted.set(x.recordId,x.enc);return true;},
+    }});
+    const changed=await store.update(contacts,{tenant:"A",id:1},{notes:"new protected value"});
+    assert.equal(changed.status,"updated");
+    const changedRow=dbRaw.prepare("SELECT * FROM contacts WHERE id=1").get();
+    const oldEnvelope=JSON.parse(before[0].protected_details), nextEnvelope=JSON.parse(changedRow.protected_details);
+    assert.deepEqual(nextEnvelope.fields.email,oldEnvelope.fields.email);
+    assert.deepEqual(nextEnvelope.fields.score,oldEnvelope.fields.score);
+    assert.equal(changedRow.email,null);
+    assert.deepEqual(await openProtectedFields(realSession,{publicKey,recordId:changedRow.protected_record_id,envelope:nextEnvelope},["notes"]),
+      {notes:"new protected value"});
+    // Changing only the unselected field doesn't invalidate either existing receipt.
+    assert.equal((await run({action:"preview"})).done,6);
+    handle=createUnprotectionHandler({...settings,fields:["score"],campaign:"score-only"});
+    assert.equal((await run({action:"preview"})).done,1);
+    const newRecord=await store.save(contacts,{tenant:"A",id:29,email:"plaintext after cutover",score:42,notes:"still protected"});
+    const newRow=dbRaw.prepare("SELECT * FROM contacts WHERE id=29").get();
+    assert.equal(newRow.email,"plaintext after cutover");
+    assert.deepEqual(Object.keys(JSON.parse(newRow.protected_details).fields),["notes"]);
+    assert.deepEqual(await openProtectedFields(realSession,{publicKey,recordId:newRecord.recordId,envelope:JSON.parse(newRow.protected_details)},["notes"]),
+      {notes:"still protected"});
   } finally { dbRaw.close(); }
 });
