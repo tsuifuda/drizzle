@@ -74,3 +74,12 @@ test("the CLI counts rows using read-only SQLite and will not apply changes", as
     untouched.close();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("adding an independently encrypted field does not require a device for existing rows", async () => {
+  const { changes: [change] } = await planProtectedFieldsMigration({
+    previous: { inquiries: ["name"] }, desired: { inquiries: ["name", "phone"] },
+    countRows: () => ({ plainRows: 0, encryptedRows: 24 }),
+  });
+  assert.deepEqual(change.added, ["phone"]);
+  assert.equal(change.requiresAuthorizedDevice, false);
+});

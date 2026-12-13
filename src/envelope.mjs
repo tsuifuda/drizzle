@@ -8,3 +8,26 @@ export function parseEnvelope(value) {
   }
   return { format: value.format, enc: value.enc, ct: value.ct };
 }
+
+export const fieldFormat = "tsuifuda-fields-v2";
+const validId = value => typeof value === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(value);
+function isObject(value) {
+  return value && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype ||
+    Object.getPrototypeOf(value) === null);
+}
+export function parseProtectedPayload(value) {
+  if (value?.format !== fieldFormat) return parseEnvelope(value);
+  if (!isObject(value) || !isObject(value.fields) || !Object.keys(value.fields).length) {
+    throw new TypeError("Expected Tsuifuda encrypted fields");
+  }
+  const ids = new Set();
+  const fields = Object.fromEntries(Object.entries(value.fields).map(([name, part]) => {
+    if (!/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(name) || ["constructor", "prototype"].includes(name) ||
+      !isObject(part) || !validId(part.recordId) || ids.has(part.recordId)) {
+      throw new TypeError("Invalid encrypted field");
+    }
+    ids.add(part.recordId);
+    return [name, { recordId: part.recordId, envelope: parseEnvelope(part.envelope) }];
+  }));
+  return { format: fieldFormat, fields, ...(Object.hasOwn(value, "legacy") ? { legacy: parseEnvelope(value.legacy) } : {}) };
+}

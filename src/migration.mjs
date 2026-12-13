@@ -1,5 +1,5 @@
 import { defineProtection } from "./fields.mjs";
-import { parseEnvelope } from "./envelope.mjs";
+import { parseProtectedPayload } from "./envelope.mjs";
 
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(id);
 const validRevision = revision => (typeof revision === "string" && revision.length > 0 && revision.length <= 256) ||
@@ -35,7 +35,7 @@ export async function migrateProtectedFieldsBatch({ read, save, writer, cursor =
   for (const { id, revision, values } of rows) {
     const recordId = crypto.randomUUID();
     let envelope;
-    try { envelope = parseEnvelope(await writer(recordId, values)); }
+    try { envelope = parseProtectedPayload(await writer(recordId, values)); }
     catch { return result("blocked", { id, reason: "encrypt" }); }
     let outcome;
     try { outcome = await save({ id, revision, recordId, envelope }); }
@@ -81,7 +81,7 @@ export async function planProtectedFieldsMigration({ previous, desired, countRow
     const affectedRows = plainRows + encryptedRows;
     totalRows += affectedRows;
     if (!Number.isSafeInteger(totalRows)) throw new RangeError("Migration count is too large");
-    changes.push({ ...scope, plainRows, encryptedRows, affectedRows, requiresAuthorizedDevice: encryptedRows > 0 });
+    changes.push({ ...scope, plainRows, encryptedRows, affectedRows, requiresAuthorizedDevice: encryptedRows > 0 && removed.length > 0 });
   }
   return { mode: "dry-run", totalRows, changes };
 }

@@ -1,12 +1,18 @@
 import { sealThresholdRecord as sdkSealThresholdRecord } from "@tsuifuda/sdk/threshold";
-import { and, eq, getTableColumns, getTableName, is, isNull } from "drizzle-orm";
+import { and, eq, getTableColumns, getTableName, is, isNull, sql } from "drizzle-orm";
 import { customType, getTableConfig, SQLiteTable, text } from "drizzle-orm/sqlite-core";
 import { defineProtectedFields, defineProtection, legacyPlaintextTables } from "./fields.mjs";
 
-import { parseEnvelope } from "./envelope.mjs";
+import { fieldFormat, parseEnvelope, parseProtectedPayload } from "./envelope.mjs";
 
 /** SQLite/D1 column for the opaque SDK envelope. This never decrypts on read. */
 const encodeEnvelope = value => JSON.stringify(parseEnvelope(value));
+const encodePayload = value => JSON.stringify(parseProtectedPayload(value));
+const protectedPayloadColumn = customType({
+  dataType: () => "text",
+  toDriver: encodePayload,
+  fromDriver: value => parseProtectedPayload(JSON.parse(value)),
+});
 export const protectedFieldsColumn = customType({
   dataType: () => "text",
   toDriver: encodeEnvelope,
@@ -19,38 +25,64 @@ const validId = id => typeof id === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(i
  * Server-only helper. Uses the installed SDK unless explicitly overridden. Pass a private
  * ThresholdRegistry binding. Accept plaintext values, never caller-supplied envelopes.
  */
-export function createProtectedFieldsWriter({ sealThresholdRecord = sdkSealThresholdRecord, registry, fields }) {
+function createSealer({ sealThresholdRecord = sdkSealThresholdRecord, registry }) {
   if (typeof sealThresholdRecord !== "function" || typeof registry?.configuration !== "function" ||
-    typeof registry?.register !== "function" || !Array.isArray(fields)) {
-    throw new TypeError("Invalid protected fields configuration");
-  }
-  const names = defineProtectedFields(...fields);
-  return async (recordId, values) => {
-    if (!validId(recordId) || !values || (Object.getPrototypeOf(values) !== Object.prototype &&
-      Object.getPrototypeOf(values) !== null) || Reflect.ownKeys(values).length !== names.length ||
-      names.some(key => !Object.hasOwn(values, key) || typeof values[key] !== "string")) {
-      throw new TypeError("Protected fields must match the configured names");
-    }
-    const plaintext = JSON.stringify(Object.fromEntries(names.map(key => [key, values[key]])));
+      typeof registry?.register !== "function") throw new TypeError("Invalid protected fields configuration");
+  return async () => {
     const cfg = await registry.configuration();
     if (!validId(cfg?.vaultId) || typeof cfg?.publicKey !== "string" ||
-      !/^04[0-9a-f]{128}$/.test(cfg.publicKey)) {
-      throw new Error("Tsuifuda is not configured");
-    }
+        !/^04[0-9a-f]{128}$/.test(cfg.publicKey)) throw new Error("Tsuifuda is not configured");
     const { vaultId, publicKey } = cfg;
-    const envelope = parseEnvelope(await sealThresholdRecord(publicKey, recordId, plaintext));
-    if (await registry.register({ vaultId, recordId, enc: envelope.enc }) !== true) {
-      throw new Error("Could not register the encrypted record");
-    }
-    return envelope;
+    return async (recordId, plaintext) => {
+      const envelope = parseEnvelope(await sealThresholdRecord(publicKey, recordId, plaintext));
+      if (await registry.register({ vaultId, recordId, enc: envelope.enc }) !== true) {
+        throw new Error("Could not register the encrypted record");
+      }
+      return envelope;
+    };
   };
+}
+
+function createWriter({ registry, sealThresholdRecord, fields }, individual) {
+  if (!Array.isArray(fields)) throw new TypeError("Invalid protected fields configuration");
+  const prepare = createSealer({ registry, sealThresholdRecord });
+  const names = defineProtectedFields(...fields);
+  return async (recordId, values, partial = false) => {
+    if (!validId(recordId) || !values || (Object.getPrototypeOf(values) !== Object.prototype &&
+      Object.getPrototypeOf(values) !== null) || (!partial && Reflect.ownKeys(values).length !== names.length) ||
+      !Reflect.ownKeys(values).length || Reflect.ownKeys(values).some(key => !names.includes(key) || typeof values[key] !== "string")) {
+      throw new TypeError("Protected fields must match the configured names");
+    }
+    const seal = await prepare();
+    if (!individual) return seal(recordId, JSON.stringify(Object.fromEntries(names.map(key => [key, values[key]]))));
+    const fields = {};
+    for (const name of names) {
+      if (!Object.hasOwn(values, name)) continue;
+      const fieldId = crypto.randomUUID();
+      fields[name] = { recordId: fieldId, envelope: await seal(fieldId,
+        JSON.stringify({ rowId: recordId, field: name, value: values[name] })) };
+    }
+    return { format: fieldFormat, fields };
+  };
+}
+
+// Keep the explicit low-level writer compatible with consumers of single SDK envelopes.
+export function createProtectedFieldsWriter(options) {
+  const writer = createWriter(options, false);
+  return (recordId, values) => writer(recordId, values);
+}
+
+/** Like the low-level writer, but writes independent items for protectedColumns and new backfills. */
+export function createProtectedPayloadWriter(options) {
+  const writer = createWriter(options, true);
+  return (recordId, values) => writer(recordId, values);
 }
 
 /** Fixed storage columns; migration columns can be nullable until the backfill finishes. */
 export function protectedColumns({ nullable = false } = {}) {
   if (typeof nullable !== "boolean") throw new TypeError("Invalid protected column nullability");
   const id = text("protected_record_id").unique();
-  const details = protectedFieldsColumn("protected_details");
+  const details = protectedPayloadColumn("protected_details");
   return {
     protectedRecordId: nullable ? id : id.notNull(),
     protectedDetails: nullable ? details : details.notNull(),
@@ -63,8 +95,9 @@ function compatibleColumns(columns, mirror) {
   const { protectedRecordId, protectedDetails } = columns;
   if (protectedRecordId?.dataType !== "string" || !protectedDetails || (!mirror && (!protectedRecordId.notNull || !protectedDetails.notNull))) return false;
   try {
-    return protectedDetails.mapToDriverValue(probe) === encodeEnvelope(probe) &&
-      encodeEnvelope(protectedDetails.mapFromDriverValue(encodeEnvelope(probe))) === encodeEnvelope(probe);
+    const sample = { format: fieldFormat, fields: { test: { recordId: "probe", envelope: probe } } };
+    return protectedDetails.mapToDriverValue(sample) === encodePayload(sample) &&
+      encodePayload(protectedDetails.mapFromDriverValue(encodePayload(sample))) === encodePayload(sample);
   } catch { return false; }
 }
 
@@ -131,7 +164,7 @@ export function createProtectedStore({ db, schema, protection, registry } = {}) 
       throw new Error("Protected table schema does not match its configuration");
     }
     claimed.add(name);
-    entries.set(table, { columns, names, mirror, key, writer: createProtectedFieldsWriter({ fields: names, registry }) });
+    entries.set(table, { columns, names, mirror, key, writer: createWriter({ fields: names, registry }, true) });
   }
   if (claimed.size !== Object.keys(config).length) throw new Error("Configured protected table was not found in the schema");
 
@@ -164,17 +197,28 @@ export function createProtectedStore({ db, schema, protection, registry } = {}) 
         const [updated] = await db.update(table).set({ ...plain }).where(match).returning({ key: key.column });
         return updated ? { status: "updated" } : { status: "not-found" };
       }
-      const selected = { protectedRecordId: columns.protectedRecordId };
+      const selected = { protectedRecordId: columns.protectedRecordId, raw: sql`${columns.protectedDetails}` };
       if (mirror) for (const name of names) selected[name] = columns[name];
       const [current] = await db.select(selected).from(table).where(match).limit(1);
       if (!current) return { status: "not-found" };
-      if (mirror) for (const name of names) if (!Object.hasOwn(protectedValues, name)) protectedValues[name] = current[name];
-      // Outside transition mode the write server must not decrypt existing values.
-      const recordId = crypto.randomUUID();
-      const envelope = await writer(recordId, protectedValues);
+      if ((current.raw === null) !== (current.protectedRecordId === null)) {
+        throw new Error("Incomplete protected record");
+      }
+      const previous = current.raw === null ? null : parseProtectedPayload(JSON.parse(current.raw));
+      if (!previous && mirror) {
+        for (const name of names) if (!Object.hasOwn(protectedValues, name)) protectedValues[name] = current[name];
+      }
+      // Preserve the row identity, untouched ciphertext and any old grouped envelope.
+      const recordId = current.protectedRecordId ?? crypto.randomUUID();
+      const changed = await writer(recordId, protectedValues, !!previous);
+      const legacy = previous?.format === fieldFormat ? previous.legacy : previous;
+      const envelope = { format: fieldFormat,
+        fields: { ...(previous?.format === fieldFormat ? previous.fields : {}), ...changed.fields },
+        ...(legacy ? { legacy } : {}) };
+      const samePayload = current.raw === null ? isNull(columns.protectedDetails) : sql`${columns.protectedDetails} = ${current.raw}`;
       const [updated] = await db.update(table)
         .set({ ...plain, protectedRecordId: recordId, protectedDetails: envelope })
-        .where(and(match, same(columns.protectedRecordId, current.protectedRecordId),
+        .where(and(match, same(columns.protectedRecordId, current.protectedRecordId), samePayload,
           ...(mirror ? names.map(name => same(columns[name], current[name])) : [])))
         .returning({ key: key.column });
       return updated ? { status: "updated", recordId } : { status: "conflict" };

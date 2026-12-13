@@ -41,7 +41,7 @@ await store.save(schema.inquiries, {
 });
 ```
 
-The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts and `store.update(table, id, changes)` for edits. To change protected fields outside transition mode, send the full set of protected values from an authorized workflow; the write server does not decrypt existing values. Ordinary Drizzle calls are not intercepted. The browser can read the same field list as `protection.inquiries`. Changing the field list does not rewrite existing ciphertext: plan a migration before switching the read code for those rows.
+The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts and `store.update(table, id, changes)` for edits. You can update one protected field on a row that already has ciphertext. The write server never decrypts the old values. Ordinary Drizzle calls are not intercepted. The browser can read the same field list as `protection.inquiries`. Each field gets its own ciphertext in the same storage column. Add a field to the config and pass only that value to `store.update` to fill existing rows. The other ciphertext is unchanged. Older grouped records remain readable; adding a field wraps the unchanged group alongside the new field. Until the new value has been saved, don't request it as though it were present. Renaming an existing field is not the same as adding one; automatic rename and removal are not provided.
 
 ## Wire up Relay or use the lower-level API
 
@@ -86,10 +86,26 @@ await db.insert(inquiries).values({
 
 Return only the unprotected columns the list view needs. For details, check the user's permission in your app, then pass the ciphertext and a passkey-unlocked browser SDK session to `openProtectedFields` from `@tsuifuda/drizzle/browser`. Clear plaintext from the view when the user leaves it.
 
-In the Kamibiyori demo, an unlocked list can show contract numbers for up to five minutes in the same tab. Message bodies and contact details require separate authentication for each inquiry. Reusing authentication still requires the decryption service to respond for each protected record.
+In the Kamibiyori demo, an unlocked list can show contract numbers for up to five minutes in the same tab. Message bodies and contact details require separate authentication for each inquiry. For independently encrypted fields, each opened ciphertext requires a response from the decryption service, even when the browser reuses its unlocked session.
 
-- Do not reuse record IDs. Relay registration and your database write are separate operations. If the write fails after registration, retry with a new ID and decide how to monitor or clean up unused registrations.
+- Keep the stored row-level ID when opening fields. The adapter creates a fresh registered ID for each newly encrypted value. Relay registration and your database write are separate operations. If the write fails after registration, let the adapter generate new registered IDs on retry and decide how to monitor or clean up unused registrations.
 - The integrating application is responsible for collecting plaintext safely, keeping it out of logs, and enforcing access permissions. This adapter does not assign reading permissions. Searching encrypted names and PostgreSQL or MySQL support are outside the initial scope.
+
+## Display protected fields
+
+Configure a row reader once, then pass API rows without unpacking the ciphertext or reading the encrypted record ID in each screen.
+
+```js
+import { createProtectedRowReader } from "@tsuifuda/drizzle/browser";
+
+// Configure once. The API row has publicKey, protectedRecordId and protectedDetails.
+const detailReader = createProtectedRowReader(["name", "contact"]);
+// Use inside the app's existing authenticated view.
+const details = await detailReader.open(session, row);
+displayName.textContent = details.name;
+```
+
+List APIs can pass a public key once outside the rows via the third argument. For custom API shapes, configure `envelope` and `recordId` once. `reader.has(row)` only checks whether the response contains ciphertext. The reader never authenticates, caches plaintext, or replaces your access checks and lock behavior. It returns only the configured values.
 
 ## Migrate existing data
 

@@ -34,3 +34,17 @@ transitionalStore.save(transitionSchema.inquiries, { id: "x", status: "new", nam
 transitionalStore.update(transitionSchema.inquiries, "x", { contact: "updated@example.invalid" });
 // @ts-expect-error An unknown table cannot enable plaintext mirroring.
 defineProtection({ inquiries: ["name"] }, { mirrorLegacyPlaintext: ["other"] });
+
+import { createProtectedRowReader } from "@tsuifuda/drizzle/browser";
+declare const session: Parameters<ReturnType<typeof createProtectedRowReader>["open"]>[0];
+const detail = createProtectedRowReader(["name", "contact"]);
+void detail.open(session, { ...inquiries.$inferSelect, publicKey: "key" }).then(values => {
+  const name: string = values.name;
+  // @ts-expect-error Reader returns only configured fields.
+  void values.address;
+  return name;
+});
+const list = createProtectedRowReader(["contact"], { envelope: "protectedList", recordId: (row: { id: string }) => row.id + "-list" });
+void list.open(session, { id: "x" }, "key");
+// @ts-expect-error The row lacks the configured ID source.
+void list.open(session, { different: "x" }, "key");

@@ -1,4 +1,4 @@
-import type { ProtectedEnvelope } from "./index.mjs";
+import type { ProtectedPayload } from "./index.mjs";
 
 export type MigrationRevision = string | number;
 export type MigrationResult = {
@@ -13,15 +13,15 @@ export type MigrationResult = {
   } }
 );
 
-export function migrateProtectedFieldsBatch<Values extends Record<string, string>>(options: {
+export function migrateProtectedFieldsBatch<Values extends Record<string, string>, Payload extends ProtectedPayload>(options: {
   read(params: { after: string | null; limit: number }): Promise<readonly {
     id: string;
     revision: MigrationRevision;
     values: Values;
   }[]>;
-  save(patch: { id: string; revision: MigrationRevision; recordId: string; envelope: ProtectedEnvelope }):
+  save(patch: { id: string; revision: MigrationRevision; recordId: string; envelope: Payload }):
     Promise<"saved" | "already-migrated" | "changed">;
-  writer(recordId: string, values: Values): Promise<ProtectedEnvelope>;
+  writer(recordId: string, values: Values): Promise<Payload>;
   cursor?: string | null;
   limit?: number;
 }): Promise<MigrationResult>;

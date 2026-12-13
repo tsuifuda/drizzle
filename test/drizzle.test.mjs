@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { createProtectedFieldsWriter, protectedFieldsColumn } from "../src/index.mjs";
 import { defineProtectedFields } from "../src/fields.mjs";
-import { openProtectedFields } from "../src/browser.mjs";
+import { createProtectedRowReader, openProtectedFields } from "../src/browser.mjs";
 
 const point = "04" + "01".repeat(64);
 const envelope = { format: "pv-threshold-p256-hpke-v1", enc: point, ct: "de".repeat(32) };
@@ -54,4 +54,23 @@ test("the same validated, immutable field list can be shared by browser and writ
   const session = { open: async () => '{"name":"Fictional","contact":"someone@example.invalid"}' };
   assert.deepEqual(await openProtectedFields(session, { publicKey: point, recordId: "sample", envelope: record }, fields),
     { name: "Fictional", contact: "someone@example.invalid" });
+});
+
+test("a row reader uses the configured ciphertext and returns only requested fields", async () => {
+  const list = createProtectedRowReader(["name"], { envelope: "summary", recordId: row => row.id + "-list" });
+  const row = { id: "x", summary: envelope, details: { never: "use" } };
+  let calls = 0;
+  const session = { open: async (key, id, encrypted) => {
+    calls++;
+    assert.equal(key, point);
+    assert.equal(id, "x-list");
+    assert.deepEqual(encrypted, envelope);
+    return '{"name":"Example","email":"not returned"}';
+  } };
+  assert.equal(list.has(row), true);
+  assert.deepEqual(await list.open(session, row, point), { name: "Example" });
+  assert.equal(list.has({ ...row, summary: null }), false);
+  await assert.rejects(list.open(session, { ...row, summary: null }, point), /not available/);
+  await assert.rejects(list.open(session, row), /identity/);
+  assert.equal(calls, 1);
 });

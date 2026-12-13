@@ -5,6 +5,12 @@ export interface ProtectedEnvelope {
   enc: string;
   ct: string;
 }
+export interface ProtectedFieldPayload {
+  format: "tsuifuda-fields-v2";
+  fields: Record<string, { recordId: string; envelope: ProtectedEnvelope }>;
+  legacy?: ProtectedEnvelope;
+}
+export type ProtectedPayload = ProtectedEnvelope | ProtectedFieldPayload;
 export interface ProtectedRegistry {
   configuration(): Promise<null | { vaultId: string; publicKey: string }>;
   register(value: { vaultId: string; recordId: string; enc: string }): Promise<boolean>;
@@ -18,9 +24,15 @@ export function createProtectedFieldsWriter<const Names extends readonly string[
   fields: Names;
 }): (recordId: string, values: Record<Names[number], string>) => Promise<ProtectedEnvelope>;
 
+export function createProtectedPayloadWriter<const Names extends readonly string[]>(options: {
+  sealThresholdRecord?(publicKey: string, recordId: string, plaintext: string): Promise<ProtectedEnvelope>;
+  registry: ProtectedRegistry;
+  fields: Names;
+}): (recordId: string, values: Record<Names[number], string>) => Promise<ProtectedFieldPayload>;
+
 type ProtectedIdBuilder = import("drizzle-orm/sqlite-core").SQLiteTextBuilderInitial<"protected_record_id", [string, ...string[]]>;
 type ProtectedDetailsBuilder = SQLiteCustomColumnBuilder<
-  ConvertCustomConfig<"protected_details", { data: ProtectedEnvelope; driverData: string }>
+  ConvertCustomConfig<"protected_details", { data: ProtectedPayload; driverData: string }>
 >;
 export function protectedColumns(options: { nullable: true }): {
   protectedRecordId: ProtectedIdBuilder;

@@ -4,9 +4,9 @@ import { test } from "node:test";
 import { eq } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
-import { createProtectedFieldsWriter, createProtectedStore, protectedColumns, protectedFieldsColumn } from "@tsuifuda/drizzle";
+import { createProtectedFieldsWriter, createProtectedPayloadWriter, createProtectedStore, protectedColumns, protectedFieldsColumn } from "@tsuifuda/drizzle";
 import { defineProtectedFields, defineProtection } from "@tsuifuda/drizzle/fields";
-import { openProtectedFields } from "@tsuifuda/drizzle/browser";
+import { createProtectedRowReader, openProtectedFields } from "@tsuifuda/drizzle/browser";
 import { combineThresholdPublicShares, createThresholdShare, makeThresholdContribution, openThresholdRecord } from "@tsuifuda/sdk/threshold";
 
 test("a consumer saves and opens selected Drizzle fields with the npm SDK", async () => {
@@ -45,7 +45,8 @@ test("a consumer saves and opens selected Drizzle fields with the npm SDK", asyn
       assert.equal(bindings.get(recordId), envelope.enc);
       return openThresholdRecord(publicKey, recordId, envelope, device.secret, makeThresholdContribution(service.secret, envelope.enc));
     } };
-    assert.deepEqual(await openProtectedFields(session, { publicKey, recordId: row.id, envelope: row.details }, fields), values);
+    const reader = createProtectedRowReader(fields, { envelope: "details", recordId: "id" });
+    assert.deepEqual(await reader.open(session, row, publicKey), values);
     await assert.rejects(write(id, values), /register/);
   } finally { sqlite.close(); }
 });
@@ -87,15 +88,15 @@ test("a single configuration drives inserts and rejects omissions before SQL or 
     const b = { id: "sample", address: "Fictional address" };
     const first = await store.save(inquiries, a), second = await store.save(customers, b);
     assert.notEqual(first.recordId, second.recordId);
-    assert.equal(entries.size, 2);
+    assert.equal(entries.size, 3);
     assert.doesNotMatch(raw.prepare("SELECT protected_details FROM inquiries").get().protected_details, /Fictional|example\.invalid/);
     assert.deepEqual(await db.select({ status: inquiries.status }).from(inquiries), [{ status: "new" }]);
     const [row] = await db.select().from(inquiries);
     assert.equal(row.protectedRecordId, first.recordId);
     const session = { open: (key, id, envelope) =>
       openThresholdRecord(key, id, envelope, device.secret, makeThresholdContribution(service.secret, envelope.enc)) };
-    assert.deepEqual(await openProtectedFields(session, { publicKey, recordId: row.protectedRecordId, envelope: row.protectedDetails },
-      spec.inquiries), { name: a.name, contact: a.contact });
+    const reader = createProtectedRowReader(spec.inquiries);
+    assert.deepEqual(await reader.open(session, { ...row, publicKey }), { name: a.name, contact: a.contact });
   } finally { raw.close(); }
 });
 
@@ -125,11 +126,10 @@ test("legacy mirroring keeps NOT NULL columns working and never overwrites an in
     const protection = defineProtection({ inquiries: ["name", "contact"] }, { mirrorLegacyPlaintext: ["inquiries"] });
     const store = createProtectedStore({ db, schema, protection, registry });
     const row = id => raw.prepare("SELECT * FROM inquiries WHERE id=?").get(id);
-    const open = record => {
-      const envelope = JSON.parse(record.protected_details);
-      return openThresholdRecord(publicKey, record.protected_record_id, envelope, left.secret,
-        makeThresholdContribution(right.secret, envelope.enc)).then(JSON.parse);
-    };
+    const session = { open: (key, id, envelope) =>
+      openThresholdRecord(key, id, envelope, left.secret, makeThresholdContribution(right.secret, envelope.enc)) };
+    const open = record => openProtectedFields(session, { publicKey, recordId: record.protected_record_id,
+      envelope: JSON.parse(record.protected_details) }, protection.inquiries);
     reject = true;
     await assert.rejects(store.update(inquiries, "old", { contact: "not-written@example.invalid" }), /register/);
     assert.equal(row("old").contact, "before@example.invalid");
@@ -153,5 +153,66 @@ test("legacy mirroring keeps NOT NULL columns working and never overwrites an in
     assert.equal(row("old").name, "Intervening Person");
     assert.equal(row("old").contact, "after@example.invalid");
     assert.equal(row("old").protected_record_id, updated.recordId);
+  } finally { raw.close(); }
+});
+
+test("adding a field preserves both old layouts and opens only the requested ciphertext", async () => {
+  const inquiries = sqliteTable("inquiries", { id: text().primaryKey(), ...protectedColumns() });
+  const raw = new DatabaseSync(":memory:");
+  try {
+    raw.exec("CREATE TABLE inquiries(id TEXT PRIMARY KEY, protected_record_id TEXT NOT NULL UNIQUE, protected_details TEXT NOT NULL)");
+    const db = drizzle(async (sql, params, method) => {
+      const statement = raw.prepare(sql);
+      if (method === "run") { statement.run(...params); return { rows: [] }; }
+      return { rows: statement.all(...params).map(row => Object.values(row)) };
+    });
+    const left = createThresholdShare(), right = createThresholdShare();
+    const publicKey = combineThresholdPublicShares(left.publicShare, right.publicShare);
+    const registered = new Map();
+    let duringRegister;
+    const registry = { configuration: async () => ({ vaultId: "example", publicKey }),
+      register: async ({ recordId, enc }) => { registered.set(recordId, enc); duringRegister?.(); return true; } };
+    const names = ["name", "contact"];
+    const values = { name: "Sample Person", contact: "sample@example.invalid" };
+    const grouped = await createProtectedFieldsWriter({ fields: names, registry })("legacy-id", values);
+    await db.insert(inquiries).values({ id: "legacy", protectedRecordId: "legacy-id", protectedDetails: grouped });
+    const schema = { inquiries }, base = createProtectedStore({ db, schema, registry, protection: { inquiries: names } });
+    await base.save(inquiries, { id: "fields", ...values });
+    const current = id => raw.prepare("SELECT * FROM inquiries WHERE id = ?").get(id);
+    const parsed = id => JSON.parse(current(id).protected_details);
+    const before = parsed("fields");
+    const store = createProtectedStore({ db, schema, registry, protection: { inquiries: [...names, "phone"] } });
+    const opened = [];
+    const session = { open: (key, id, envelope) => {
+      assert.equal(registered.get(id), envelope.enc);
+      opened.push(id);
+      return openThresholdRecord(key, id, envelope, left.secret, makeThresholdContribution(right.secret, envelope.enc));
+    } };
+    const sealed = id => ({ publicKey, recordId: current(id).protected_record_id, envelope: parsed(id) });
+    assert.deepEqual(await openProtectedFields(session, sealed("legacy"), names), values);
+    await assert.rejects(openProtectedFields(session, sealed("fields"), ["phone"]), /not available/);
+    for (const id of ["legacy", "fields"]) {
+      const count = registered.size;
+      const previousId = current(id).protected_record_id;
+      assert.deepEqual(await store.update(inquiries, id, { phone: "000-000-0000" }), { status: "updated", recordId: previousId });
+      assert.equal(registered.size, count + 1);
+      opened.length = 0;
+      assert.deepEqual(await openProtectedFields(session, sealed(id), ["phone"]), { phone: "000-000-0000" });
+      assert.deepEqual(opened, [parsed(id).fields.phone.recordId]);
+      assert.deepEqual(await openProtectedFields(session, sealed(id), [...names, "phone"]), { ...values, phone: "000-000-0000" });
+    }
+    assert.deepEqual(parsed("legacy").legacy, grouped);
+    assert.deepEqual(parsed("fields").fields.name, before.fields.name);
+    assert.deepEqual(parsed("fields").fields.contact, before.fields.contact);
+    const wrongField = { ...sealed("fields"), envelope: { ...parsed("fields"), fields: { phone: parsed("fields").fields.name } } };
+    await assert.rejects(openProtectedFields(session, wrongField, ["phone"]), /field identity/);
+    const wrongRow = { ...sealed("fields"), recordId: "other-row" };
+    await assert.rejects(openProtectedFields(session, wrongRow, ["phone"]), /field identity/);
+
+    const concurrent = await createProtectedPayloadWriter({ fields: ["phone"], registry })(sealed("fields").recordId, { phone: "concurrent" });
+    const concurrentPayload = { ...parsed("fields"), fields: { ...parsed("fields").fields, ...concurrent.fields } };
+    duringRegister = () => raw.prepare("UPDATE inquiries SET protected_details = ? WHERE id = 'fields'").run(JSON.stringify(concurrentPayload));
+    assert.deepEqual(await store.update(inquiries, "fields", { phone: "lost update" }), { status: "conflict" });
+    assert.deepEqual(await openProtectedFields(session, sealed("fields"), ["phone"]), { phone: "concurrent" });
   } finally { raw.close(); }
 });

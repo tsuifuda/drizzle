@@ -4,7 +4,7 @@
 
 既存のテーブルとRelayの非公開の登録先にアクセスできる、信頼された書き込み処理から実行します。
 
-1. 暗号化列 `details`（`protectedFieldsColumn`）と、復号時に使うIDの列 `encryptedRecordId` を、最初はNULL可で追加します。更新のたびに増える整数の版番号も用意します。先に新規・更新分を暗号化保存へ切り替えます。アプリで使う元の行IDは変更しません。
+1. `protectedColumns({ nullable: true })` で暗号文と復号時に使うIDの列を追加します。更新のたびに増える整数の版番号も用意します。先に新規・更新分を暗号化保存へ切り替えます。アプリで使う元の行IDは変更しません。
 2. 既存分は1バッチずつ移し、毎回返されるカーソルを保存します。`blocked` の場合は原因を解消し、返された位置から再開します。未処理の行を飛ばさないでください。保存時は読み込んだ時点の版番号と比較し、復号用IDと暗号文を同時に保存します。
 3. 暗号文または復号用IDがない行を数え、保存した復号用IDで既存データを開けることを確認します。その後に読み出しを切り替え、元の平文列を削除する工程を計画してください。このヘルパーは平文を削除しません。過去のバックアップやエクスポートの保管期間も別途確認します。
 
@@ -24,7 +24,7 @@ await store.save(inquiries, { id, name, contact, status: "new" });
 await store.update(inquiries, id, { contact: nextContact });
 ```
 
-保存・更新は、旧カラムと暗号化用カラムに同じDB操作で書き込みます。既存画面は試験中も旧カラムを読み続けられます。バッチやインポートも含め、**保護対象への書き込みはすべてプラグイン経由に統一**します。生のSQLや通常のDrizzle更新を勝手に置き換えることはありません。更新は一つの主キーで対象を指定し、保護対象が別の処理で先に更新されたら上書きしません。移行中は、変更していない値を旧カラムから補えます。移行後は書き込みサーバーで既存値を復号しないため、保護項目の更新時には保護する値をすべて渡します。
+保存・更新は、旧カラムと暗号化用カラムに同じDB操作で書き込みます。既存画面は試験中も旧カラムを読み続けられます。バッチやインポートも含め、**保護対象への書き込みはすべてプラグイン経由に統一**します。生のSQLや通常のDrizzle更新を勝手に置き換えることはありません。更新は一つの主キーで対象を指定し、保護対象が別の処理で先に更新されたら上書きしません。移行中で暗号文がまだない行は、最初の部分更新時に旧カラムから値を補います。暗号文がある行なら、指定した項目だけを暗号化します。
 
 移行中は平文が残るため、DBのコピーから保護できる段階ではありません。過去分の移行と復号を確認してから同時保存をオフにして、暗号化列が必須のスキーマへ切り替えます。旧カラムを消すのは別の確認済み工程です。平文の同時保存は暗黙には有効になりません。
 
@@ -58,15 +58,18 @@ export default { previous, desired, countRows: countMigrationRows };
 
 `countRows(change)` には、行の中身を読まずにDBで件数だけを数える関数を渡します。`plainRows` は処理対象の平文行、`encryptedRows` は前の設定で暗号化され、処理対象になっている行です。重複させません。新規の暗号化だけなら暗号化済み行は0、保護を全解除するなら平文行は0を返します。同じテーブルに旧形式と新形式の暗号文が混在する場合は、形式の番号や移行済みの印を使って旧形式だけを数えます。不明な件数を0に置き換えないでください。設定ファイルは実行されるので、信頼できるファイルと読み取り専用のDB接続を使います。
 
-暗号化済みの行の保護を解除したり、保護する項目を組み替えたりするには、復号を許可された端末が必要です。ドライ実行では、その必要性を表示するだけで平文を出しません。既存の平文を暗号化する実際の処理は、下のAPIを使います。
+暗号化済みの行に項目を足すだけなら、復号を許可された端末は不要です。新項目の値を用意して `store.update` に渡すと、既存の暗号文はそのままで新項目だけを保存できます。保護を解除して平文を取り出すには、復号を許可された端末が必要です。ドライ実行では、その必要性を表示するだけで平文を出しません。既存の平文を暗号化する実際の処理は、下のAPIを使います。
 
 ## SQLite・Cloudflare D1での組み込み例
 
-`inquiries.id` は変更しないASCIIテキストのキーで、SQLiteの既定のBINARY照合順序を使う前提です。`seal` は[保護項目を書き込む関数](README.ja.md)です。カーソルはジョブごとに保存し、トランザクションとデプロイは導入先のアプリで管理します。
+`inquiries.id` は変更しないASCIIテキストのキーで、SQLiteの既定のBINARY照合順序を使う前提です。`registry` には書き込みサーバー専用の接続を渡し、テーブルには `protectedColumns({ nullable: true })` を使います。カーソルはジョブごとに保存し、トランザクションとデプロイは導入先のアプリで管理します。
 
 ```js
 import { and, asc, eq, gt, isNull } from "drizzle-orm";
 import { migrateProtectedFieldsBatch } from "@tsuifuda/drizzle/migration";
+import { createProtectedPayloadWriter } from "@tsuifuda/drizzle";
+
+const seal = createProtectedPayloadWriter({ registry, fields: ["name", "contact"] });
 
 const result = await migrateProtectedFieldsBatch({
   cursor: lastCheckpoint,
@@ -77,19 +80,19 @@ const result = await migrateProtectedFieldsBatch({
       id: inquiries.id, revision: inquiries.revision,
       name: inquiries.legacyName, contact: inquiries.legacyContact,
     }).from(inquiries)
-      .where(and(isNull(inquiries.details), after === null ? undefined : gt(inquiries.id, after)))
+      .where(and(isNull(inquiries.protectedDetails), after === null ? undefined : gt(inquiries.id, after)))
       .orderBy(asc(inquiries.id)).limit(limit);
     return rows.map(({ id, revision, name, contact }) => ({ id, revision, values: { name, contact } }));
   },
   async save({ id, revision, recordId, envelope }) {
     const [saved] = await db.update(inquiries).set({
-      details: envelope, encryptedRecordId: recordId,
-    }).where(and(eq(inquiries.id, id), eq(inquiries.revision, revision), isNull(inquiries.details)))
+      protectedDetails: envelope, protectedRecordId: recordId,
+    }).where(and(eq(inquiries.id, id), eq(inquiries.revision, revision), isNull(inquiries.protectedDetails)))
       .returning({ id: inquiries.id });
     if (saved) return "saved";
 
     const [current] = await db.select({
-      details: inquiries.details, encryptedRecordId: inquiries.encryptedRecordId,
+      details: inquiries.protectedDetails, encryptedRecordId: inquiries.protectedRecordId,
     }).from(inquiries).where(eq(inquiries.id, id)).limit(1);
     return current?.details && current.encryptedRecordId ? "already-migrated" : "changed";
   },
