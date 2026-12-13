@@ -20,16 +20,26 @@ import { combineThresholdPublicShares,createThresholdShare,makeThresholdContribu
 const chrome=process.env.CHROME_BIN||(process.platform==="darwin"?"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome":"google-chrome");
 const profile=await mkdtemp(join(tmpdir(),"tsuifuda-unprotect-chrome-"));
 const raw=new DatabaseSync(":memory:");
-raw.exec("CREATE TABLE contacts (id INTEGER PRIMARY KEY, email TEXT, protected_record_id TEXT NOT NULL, protected_details TEXT NOT NULL, tsuifuda_unprotect_receipt TEXT)");
-const contacts=sqliteTable("contacts",{id:integer().primaryKey(),email:text(),...protectedColumns({nullable:false}),
+raw.exec("CREATE TABLE contacts (id INTEGER PRIMARY KEY, email TEXT, phone TEXT, name TEXT, protected_record_id TEXT NOT NULL, protected_details TEXT NOT NULL, tsuifuda_unprotect_receipt TEXT)");
+raw.exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, email TEXT, phone TEXT, name TEXT, protected_record_id TEXT NOT NULL, protected_details TEXT NOT NULL, tsuifuda_unprotect_receipt TEXT)");
+const orders=sqliteTable("orders",{id:integer().primaryKey(),email:text(),phone:text(),name:text(),...protectedColumns({nullable:false}),
   tsuifudaUnprotectReceipt:text("tsuifuda_unprotect_receipt")});
+const contacts=sqliteTable("contacts",{id:integer().primaryKey(),email:text(),phone:text(),name:text(),...protectedColumns({nullable:false}),
+  tsuifudaUnprotectReceipt:text("tsuifuda_unprotect_receipt")});
+const emptyTables=Object.fromEntries(Array.from({length:12},(_,i)=>{
+  const name="extra_"+(i+1);
+  raw.exec("CREATE TABLE "+name+" (id INTEGER PRIMARY KEY, email TEXT, phone TEXT, name TEXT, protected_record_id TEXT NOT NULL, protected_details TEXT NOT NULL, tsuifuda_unprotect_receipt TEXT)");
+  return [name,sqliteTable(name,{id:integer().primaryKey(),email:text(),phone:text(),name:text(),...protectedColumns({nullable:false}),
+    tsuifudaUnprotectReceipt:text("tsuifuda_unprotect_receipt")})];
+}));
+const emptyHandlers=new Map();
 const db=drizzle(async (query,params,method)=>{
   const stmt=raw.prepare(query);
   if(method==="run"){stmt.run(...params);return {rows:[]};}
   return {rows:stmt.all(...params).map(row=>Object.values(row))};
 });
 const backend=createThresholdShare(), authenticatorKey=await crypto.subtle.generateKey({name:"HMAC",hash:"SHA-256",length:256},false,["sign","verify"]);
-let origin, handler, encrypted, browser, socket, created=false, before, releaseGate;
+let origin, handler, ordersHandler, encrypted, browser, socket, created=false, before, releaseGate;
 const gated=new Set();
 const bindings=new Map();
 const jsCode=`
@@ -48,7 +58,9 @@ async function finish(enrollment){
   const response=await fetch("/fixture/enroll",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(enrollment)});
   if(!response.ok)throw Error("enrollment");
   await document.querySelector("tsuifuda-unprotect").configure({
-    endpoint:"/admin/tsuifuda-unprotect",language:"en",prepareUnlock:()=>client.prepareUnlock(binding),
+    tables:[{endpoint:"/admin/tsuifuda-unprotect",label:"Contacts"},{endpoint:"/admin/tsuifuda-orders",label:"Orders"},
+      ...${JSON.stringify(Object.keys(emptyTables).map(name=>({endpoint:"/admin/"+name,label:"Extra long table "+name})))}
+    ],language:"en",prepareUnlock:()=>client.prepareUnlock(binding),
   });
   document.body.dataset.enrolled="yes";
 }
@@ -65,7 +77,7 @@ const server=createServer(async (req,res)=>{
     const headers=req.headers;
     const path=req.url;
     if (path==="/") {
-      res.writeHead(200,{"content-type":"text/html"}).end('<!doctype html><button id="enroll">Enroll</button><button id="finish" hidden>Finish</button><tsuifuda-unprotect></tsuifuda-unprotect><script src="/app.js"></script>');return;
+      res.writeHead(200,{"content-type":"text/html"}).end('<!doctype html><div style="height:950px"></div><button id="enroll">Enroll</button><button id="finish" hidden>Finish</button><tsuifuda-unprotect></tsuifuda-unprotect><script src="/app.js"></script>');return;
     }
     if(path==="/app.js"){res.writeHead(200,{"content-type":"application/javascript"}).end(bundle.text);return;}
     if(headers.origin!==origin||req.method!=="POST"){res.writeHead(403).end();return;}
@@ -75,19 +87,25 @@ const server=createServer(async (req,res)=>{
       created=true;
       const enrollment=await request.json();
       const publicKey=combineThresholdPublicShares(enrollment.publicShare,backend.publicShare);
-      encrypted=createProtectedPayloadWriter({fields:["email"],registry:{configuration:async()=>({vaultId:"fixture-vault",publicKey}),
+      encrypted=createProtectedPayloadWriter({fields:["email","phone","name"],registry:{configuration:async()=>({vaultId:"fixture-vault",publicKey}),
         register:async x=>{bindings.set(x.recordId,x.enc);return true;}}});
       const source=[null,"","fixture@example.invalid","second@example.invalid","third@example.invalid","fourth@example.invalid"];
       for(const [i,email] of source.entries()){
         const id="record-"+i;
         raw.prepare("INSERT INTO contacts (id,protected_record_id,protected_details) VALUES (?,?,?)")
-          .run(i+1,id,JSON.stringify(await encrypted(id,{email})));
+          .run(i+1,id,JSON.stringify(await encrypted(id,{email,phone:"000-1",name:"Original name"})));
       }
       before=raw.prepare("SELECT protected_details FROM contacts ORDER BY id").all();
-      handler=createUnprotectionHandler({db,schema:{contacts},table:"contacts",fields:["email"],
-        protection:{contacts:{ email:{type:"text",nullable:true} }},origin,publicKey,campaign:"fixture",
-        authKey:authenticatorKey, authorize:()=>({subject:"fixture-admin",deviceId:enrollment.deviceId}),
-        authorizeComparison:()=>true, authorizeRow:()=>true, scope:()=>sql`1 = 1` });
+      const fields={email:{type:"text",nullable:true},phone:{type:"text",nullable:true},name:{type:"text",nullable:true}};
+      const settings={db,schema:{contacts,orders},fields:["email","phone","name"],protection:{contacts:fields,orders:fields},
+        origin,publicKey,authKey:authenticatorKey,authorize:()=>({subject:"fixture-admin",deviceId:enrollment.deviceId}),
+        authorizeComparison:()=>true,authorizeRepair:()=>true,authorizeRepairDetail:()=>true,authorizeRow:()=>true,scope:()=>sql`1 = 1` };
+      handler=createUnprotectionHandler({...settings,table:"contacts",campaign:"fixture"});
+      ordersHandler=createUnprotectionHandler({...settings,table:"orders",campaign:"fixture-orders",path:"/admin/tsuifuda-orders"});
+      for (const [name,table] of Object.entries(emptyTables)) {
+        const path="/admin/"+name;
+        emptyHandlers.set(path,createUnprotectionHandler({...settings,schema:{[name]:table},protection:{[name]:fields},table:name,campaign:name,path}));
+      }
       reply({ok:true});return;
     }
     if(path==="/api/threshold/session"&&created){reply({subject:"fixture-admin",canApprove:false});return;}
@@ -96,7 +114,7 @@ const server=createServer(async (req,res)=>{
       if(bindings.get(input.recordId)!==input.enc){res.writeHead(403).end();return;}
       reply({contribution:makeThresholdContribution(backend.secret,input.enc)});return;
     }
-    if(path==="/admin/tsuifuda-unprotect"&&handler){
+    if((path==="/admin/tsuifuda-unprotect"||path==="/admin/tsuifuda-orders"||emptyHandlers.has(path))&&handler){
       const {action}=await request.clone().json();
       if (gated.has(action)) {
         gated.delete(action);
@@ -107,7 +125,7 @@ const server=createServer(async (req,res)=>{
           gated.add(action);
         }
       }
-      const output=await handler(request);
+      const output=await (emptyHandlers.get(path)??(path==="/admin/tsuifuda-orders"?ordersHandler:handler))(request);
       res.writeHead(output.status,Object.fromEntries(output.headers)).end(Buffer.from(await output.arrayBuffer()));
       return;
     }
@@ -160,12 +178,12 @@ try {
     await js("document.querySelector('#finish').click()");
     await until(()=>js("document.body?.dataset.enrolled"),"passkey finish");
   }
-  assert.equal(await js("fixtureRoot.querySelector('button').disabled"),true);
+  assert.equal(await js("fixtureRoot.querySelector('.controls > button:first-child').disabled"),true);
   await js("fixtureRoot.querySelector('input').click()");
-  assert.equal(await js("fixtureRoot.querySelector('button').disabled"),false);
+  assert.equal(await js("fixtureRoot.querySelector('.controls > button:first-child').disabled"),false);
   const signCount=async()=>(await cdp("WebAuthn.getCredentials",{authenticatorId})).credentials[0].signCount;
   const previous=await signCount();
-  await js("fixtureRoot.querySelector('button').click()");
+  await js("fixtureRoot.querySelector('.controls > button:first-child').click()");
   const progressState=()=>js("(() => { const p=fixtureRoot.querySelector('progress'); return [p.value,p.max,p.parentElement.hidden]; })()");
   await until(async()=>releaseGate&&(await progressState()).join()==="1,6,false","first write progress");
   releaseGate(); releaseGate=undefined;
@@ -175,12 +193,13 @@ try {
   assert.deepEqual(raw.prepare("SELECT email FROM contacts ORDER BY id").all().map(x=>x.email),
     [null,"","fixture@example.invalid","second@example.invalid","third@example.invalid","fourth@example.invalid"]);
   assert.deepEqual(raw.prepare("SELECT protected_details FROM contacts ORDER BY id").all(),before);
-  const recheckButton="Array.from(fixtureRoot.querySelectorAll('button')).find(button=>button.textContent==='Recheck all records')";
-  await until(()=>js("fixtureRoot.querySelector('button').hidden && !("+recheckButton+").disabled"),"no writes remaining");
+  const recheckButton="Array.from(fixtureRoot.querySelectorAll('button')).find(button=>button.textContent==='Decrypt and compare')";
+  await until(()=>js("fixtureRoot.querySelector('.controls > button:first-child').hidden && !("+recheckButton+").disabled"),"no writes remaining");
   assert.match(await js("fixtureRoot.textContent"),/0 pending \/ 6 written back \/ 0 need review/);
   assert.equal(await signCount(),previous+1);
   assert.deepEqual(await progressState(),[6,6,false]);
-  const refresh="fixtureRoot.querySelector('[aria-label=\"Check again\"]')";
+  const refresh="fixtureRoot.querySelector('[aria-label=\"Refresh counts\"]')";
+  assert.equal(await js(`(${refresh}).closest('.scope')!==null && (${recheckButton}).closest('.comparison')!==null`),true);
   const dimensions=()=>js(`(() => {
     const card=fixtureRoot.querySelector('section').getBoundingClientRect();
     const btn=(${refresh}).getBoundingClientRect();
@@ -215,7 +234,118 @@ try {
   assert.deepEqual(raw.prepare("SELECT * FROM contacts ORDER BY id").all(),snapshot);
   assert.match(await js("fixtureRoot.textContent"),/0 pending \/ 5 written back \/ 1 need review/);
   await stableRefresh(/0 pending \/ 5 written back \/ 1 need review/);
-  console.log("Chrome: restored six rows with one assertion, then found a mismatch with one read-only assertion; refresh kept the widget and button size unchanged at 375px");
+  const repairSelector="fixtureRoot.querySelector('.results-bar button')";
+  const checkboxAt=n=>"fixtureRoot.querySelectorAll('tbody input[type=checkbox]')["+n+"]";
+  const confirm="fixtureRoot.querySelector('.confirm-box button:first-of-type')";
+  assert.equal(await js(`(${repairSelector}).disabled`),true);
+  assert.match(await js("fixtureRoot.querySelector('.active-table').textContent"),/contacts/);
+  assert.match(await js("fixtureRoot.querySelector('.difference-table').textContent"),/changed@example.invalid.*Empty string/);
+  assert.equal(await js("fixtureRoot.querySelector('tbody tr').querySelectorAll('dl').length"),1);
+  await js(`(${checkboxAt(0)}).click()`);
+  await js(`(${repairSelector}).click()`);
+  assert.equal(raw.prepare("SELECT email FROM contacts WHERE id=2").get().email,"changed@example.invalid");
+  await js(`(${confirm}).click()`);
+  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('Written back: 1')"),"selected repair");
+  assert.equal(await signCount(),previous+2);
+  assert.equal(raw.prepare("SELECT email FROM contacts WHERE id=2").get().email,"");
+  assert.doesNotMatch(await js("fixtureRoot.textContent"),/changed@example.invalid/);
+  assert.deepEqual(raw.prepare("SELECT * FROM contacts WHERE id<>2 ORDER BY id").all(),snapshot.filter(row=>row.id!==2));
+  assert.deepEqual(raw.prepare("SELECT protected_details FROM contacts ORDER BY id").all(),before);
+
+  const seed=raw.prepare("INSERT INTO contacts (id,email,phone,name,protected_record_id,protected_details) VALUES (?,?,?,?,?,?)");
+  for (let i=7;i<=34;i++) {
+    const id="additional-"+i, expected={email:"a@example.invalid",phone:"000-1",name:"Original name"};
+    const email=i%3===0?expected.email:"old@example.invalid";
+    const phone=i%3===1?"000-2":expected.phone;
+    const name=i%3===0?"Old name":expected.name;
+    seed.run(i,email,phone,name,id,JSON.stringify(await encrypted(id,expected)));
+  }
+  const seedOrders=raw.prepare("INSERT INTO orders (id,email,phone,name,protected_record_id,protected_details) VALUES (?,?,?,?,?,?)");
+  for (let i=7;i<=10;i++){
+    const id="order-"+i,expected={email:"order@example.invalid",phone:"200-1",name:"Order holder"};
+    seedOrders.run(i,"old-order@example.invalid",expected.phone,expected.name,id,JSON.stringify(await encrypted(id,expected)));
+  }
+  await until(()=>js("!("+recheckButton+").disabled"),"ready for multi-page comparison");
+  await js("("+recheckButton+").click()");
+  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('6 matched / 32 differed') && !fixtureRoot.querySelector('fieldset').disabled"),"32 mismatches across tables");
+  assert.deepEqual(await js("Array.from(fixtureRoot.querySelectorAll('tbody tr')).slice(0,3).map(tr=>Array.from(tr.querySelectorAll('dl > dt')).map(x=>x.textContent))"),
+    [["email","phone"],["email"],["name"]]);
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),10);
+  assert.equal(await js("getComputedStyle(fixtureRoot.querySelector('thead')).display"),"none");
+  await cdp("Emulation.setDeviceMetricsOverride",{width:1000,height:900,deviceScaleFactor:1,mobile:false});
+  assert.notEqual(await js("getComputedStyle(fixtureRoot.querySelector('thead')).display"),"none");
+  const picker="fixtureRoot.querySelector('.table-picker select')";
+  const pickTable=(suffix)=>js(`(() => { const picker=${picker}; picker.value=Array.from(picker.options).find(option=>option.value.endsWith(${JSON.stringify(suffix)})).value; picker.dispatchEvent(new Event("change")); })()`);
+  assert.match(await js(`(${picker}).textContent`),/Contacts.*28 different.*Orders.*4 different/);
+  assert.equal(await js(`(${picker}).options.length`),14);
+  const search="fixtureRoot.querySelector('.table-picker input')";
+  assert.equal(await js(`(${search}).hidden`),false);
+  await js(`(${search}).value='extra_12';(${search}).dispatchEvent(new Event('input'));`);
+  assert.equal(await js(`(${picker}).options.length`),2);
+  assert.match(await js(`(${picker}).textContent`),/extra_12/);
+  await js(`(${search}).value='';(${search}).dispatchEvent(new Event('input'));`);
+
+  await js(`(() => {
+    Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));
+  })()`);
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),10);
+  const nextPage="fixtureRoot.querySelector('nav button:last-child')";
+  await js(`(${nextPage}).scrollIntoView();`);
+  const pagerPosition=await js(`[window.scrollY,(${nextPage}).getBoundingClientRect().top]`);
+  assert.ok(pagerPosition[0]>500);
+  await js(`(${checkboxAt(0)}).click()`);
+  await js(`(${nextPage}).focus({preventScroll:true});(${nextPage}).click()`);
+  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  const newPagerPosition=await js(`[window.scrollY,(${nextPage}).getBoundingClientRect().top]`);
+  assert.ok(newPagerPosition[0]>500);
+  assert.ok(Math.abs(newPagerPosition[1]-pagerPosition[1])<2,JSON.stringify([pagerPosition,newPagerPosition]));
+  const previousPage="fixtureRoot.querySelector('nav button:first-child')";
+  await js(`(${previousPage}).focus({preventScroll:true});(${previousPage}).click()`);
+  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  assert.ok(Math.abs(await js(`(${previousPage}).getBoundingClientRect().top`)-pagerPosition[1])<2);
+  await js(`(${nextPage}).click()`);
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),10);
+  await js("fixtureRoot.querySelector('nav button:last-child').click()");
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),8);
+  await js(`(${checkboxAt(0)}).click()`);
+  const beforeSwitch=await js("window.scrollY");
+  await pickTable("/admin/tsuifuda-orders");
+  await js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  assert.ok(Math.abs(await js("window.scrollY")-beforeSwitch)<2);
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),4);
+  assert.match(await js("fixtureRoot.querySelector('tbody').textContent"),/old-order@example.invalid/);
+  await js(`(${checkboxAt(0)}).click()`);
+  await pickTable("/admin/tsuifuda-unprotect");
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),8);
+  assert.match(await js(`(${repairSelector}).textContent`),/3/);
+  const untouched=raw.prepare("SELECT * FROM contacts WHERE id NOT IN (7,27) ORDER BY id").all();
+  // A concurrent edit affects only its own selected row.
+  raw.prepare("UPDATE contacts SET phone=? WHERE id=27").run("newer");
+  await js(`(${repairSelector}).click()`);
+  await js(`(${confirm}).click()`);
+  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('Written back: 2 · Skipped: 1')"),"partial repair");
+  assert.equal(raw.prepare("SELECT phone FROM contacts WHERE id=7").get().phone,"000-1");
+  assert.equal(raw.prepare("SELECT phone FROM contacts WHERE id=27").get().phone,"newer");
+  assert.equal(raw.prepare("SELECT email FROM orders WHERE id=7").get().email,"order@example.invalid");
+  assert.equal(raw.prepare("SELECT email FROM orders WHERE id=8").get().email,"old-order@example.invalid");
+  assert.deepEqual(raw.prepare("SELECT * FROM contacts WHERE id NOT IN (7,27) ORDER BY id").all(),untouched);
+  assert.equal(await signCount(),previous+3);
+  const bulk="fixtureRoot.querySelector('.results-bar .bulk')";
+  assert.match(await js(`(${bulk}).textContent`),/29/);
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody input:checked').length"),0);
+  await js(`(${bulk}).click()`);
+  assert.match(await js("fixtureRoot.querySelector('.confirm-box').textContent"),/29 eligible records across 2 tables/);
+  assert.equal(raw.prepare("SELECT email FROM orders WHERE id=8").get().email,"old-order@example.invalid");
+  await js(`(${confirm}).click()`);
+  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('Written back: 29 · Skipped: 0')"),"all eligible mismatches across tables");
+  assert.equal(raw.prepare("SELECT email FROM orders WHERE id=8").get().email,"order@example.invalid");
+  assert.equal(raw.prepare("SELECT phone FROM contacts WHERE id=27").get().phone,"newer");
+  assert.equal(await signCount(),previous+3);
+  console.log("Chrome: table and page position preserved, differences retained after tab switch, all eligible mismatches repaired with one confirmation");
+
 } finally {
   releaseGate?.();
   socket?.close();

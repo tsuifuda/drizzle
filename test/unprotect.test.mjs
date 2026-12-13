@@ -43,14 +43,16 @@ test("approved terminal restores selected fields in batches without replacing co
     }
     const before=dbRaw.prepare("SELECT protected_details FROM contacts ORDER BY id").all();
     const authKey=await crypto.subtle.generateKey({name:"HMAC",hash:"SHA-256",length:256},false,["sign","verify"]);
-    let device="test-device", allowRow=true, allowCompare=true;
-    const handle=createUnprotectionHandler({db,schema:{contacts},protection,table:"contacts",fields:["email","score"],
+    let device="test-device", allowRow=true, allowCompare=true, allowRepair=true;
+    const settings={db,schema:{contacts},protection,table:"contacts",fields:["email","score"],
       authKey,campaign:"local-restore",publicKey,origin,
       authorize:request=>request.headers.get("x-fixture-admin")==="yes"?{subject:"test-admin",deviceId:device}:null,
       authorizeComparison:()=>allowCompare,
+      authorizeRepair:(_request,{ids})=>allowRepair && ids.tenant==="A",
       authorizeRow:(_request,{ids})=>allowRow&&ids.tenant==="A",
       scope:()=>eq(contacts.tenant,"A"),
-    });
+    };
+    let handle=createUnprotectionHandler(settings);
     const run=async (input,opts={})=>{
       const output=await handle(new Request(endpoint,{method:"POST",headers:{origin:opts.origin??origin,"content-type":"application/json",
         "x-fixture-admin":opts.admin??"yes"},body:JSON.stringify(input)}));
@@ -149,5 +151,53 @@ test("approved terminal restores selected fields in batches without replacing co
     assert.equal((await run(pendingCheck)).state,"different");
     assert.equal((await run({...pendingCheck,action:"write"})).error,"conflict");
     assert.equal(dbRaw.prepare("SELECT score FROM contacts WHERE id=8").get().score,null);
+
+    const compared=await run(mismatch);
+    assert.deepEqual(compared.repair.fields,["score"]);
+    assert.equal((await run(pendingCheck)).repair,undefined);
+    allowRepair=false;
+    assert.equal((await run(mismatch)).repair,undefined);
+    const repair={...mismatch,...compared.repair,action:"repair",confirm:true};
+    assert.equal((await run(repair)).status,403);
+    allowRepair=true;
+    assert.equal((await run({...repair,confirm:false})).status,400);
+    assert.equal((await run({...repair,expires:Date.now()-1})).status,400);
+    assert.equal((await run({...repair,ids:{tenant:"B",id:7}})).error,"conflict");
+    assert.equal((await run({...repair,values:{email:null,score:42}})).error,"conflict");
+    assert.equal((await run({...repair,ticket:mismatch.ticket,expires:mismatch.expires})).error,"conflict");
+    device="other-device";assert.equal((await run(repair)).error,"conflict");device="test-device";
+    dbRaw.exec("UPDATE contacts SET score=902 WHERE tenant='A' AND id=1");
+    assert.equal((await run(repair)).error,"conflict");
+    assert.equal(dbRaw.prepare("SELECT score FROM contacts WHERE id=1").get().score,902);
+    const beforeRepair=dbRaw.prepare("SELECT * FROM contacts WHERE id<>1 ORDER BY id").all();
+    const latestCompare=await compare((await run({action:"recheck"})).rows[0]);
+    const latestRepair={...latestCompare,...(await run(latestCompare)).repair,action:"repair",confirm:true};
+    assert.equal((await run(latestRepair)).state,"done");
+    assert.equal((await run(latestRepair)).error,"conflict");
+    assert.equal(dbRaw.prepare("SELECT score FROM contacts WHERE id=1").get().score,1);
+    assert.deepEqual(dbRaw.prepare("SELECT * FROM contacts WHERE id<>1 ORDER BY id").all(),beforeRepair);
+    assert.deepEqual(dbRaw.prepare("SELECT protected_details FROM contacts WHERE id<=7 ORDER BY id").all(),before);
+    assert.equal((await run({action:"audit"})).pending,0);
+
+    dbRaw.exec("UPDATE contacts SET email='current@example.invalid', score=77 WHERE tenant='A' AND id=1");
+    let allowDetail=true;
+    handle=createUnprotectionHandler({...settings,authorizeRepairDetail:()=>allowDetail});
+    const candidate=await compare((await run({action:"recheck"})).rows[0]);
+    const changesBefore=dbRaw.prepare("SELECT * FROM contacts ORDER BY id").all();
+    const flagged=await run(candidate);
+    assert.deepEqual(flagged.repair.current,{email:"current@example.invalid",score:77});
+    assert.deepEqual(dbRaw.prepare("SELECT * FROM contacts ORDER BY id").all(),changesBefore);
+    const apply={...candidate,...flagged.repair,action:"repair",confirm:true};
+    assert.equal((await run({...apply,action:"repair-detail"})).status,400);
+    assert.equal((await run({...apply,confirm:false})).status,400);
+    allowDetail=false;
+    const denied=await run(candidate);
+    assert.equal(denied.repair,undefined);
+    assert.doesNotMatch(JSON.stringify(denied),/current@example.invalid/);
+    assert.equal((await run(apply)).status,403);
+    allowDetail=true;
+    dbRaw.exec("UPDATE contacts SET score=78 WHERE tenant='A' AND id=1");
+    assert.equal((await run(apply)).error,"conflict");
+    assert.equal(dbRaw.prepare("SELECT score FROM contacts WHERE id=1").get().score,78);
   } finally { dbRaw.close(); }
 });

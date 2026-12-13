@@ -8,6 +8,7 @@ import { columnType, compatibleProtectedStorage, inspectPhysicalTable, invalidCo
 const receipt = "tsuifudaUnprotectReceipt";
 const receiptSql = "tsuifuda_unprotect_receipt";
 const maxBody = 1024 * 1024;
+const repairWindow = 5 * 60 * 1000;
 const identifier = /^[a-zA-Z0-9_.-]{1,128}$/;
 const keyId = value => typeof value === "string" && identifier.test(value);
 const quote = name => '"' + name.replaceAll('"', '""') + '"';
@@ -102,12 +103,14 @@ const response = (body, status=200) => new Response(JSON.stringify(body), {
 
 /** Mount only on an existing authenticated admin route. No CORS and no public operation API. */
 export function createUnprotectionHandler(settings) {
-  const { db, authorize, authorizeRow, authorizeComparison, scope, publicKey, origin, authKey, campaign } = settings;
+  const { db, authorize, authorizeRow, authorizeComparison, authorizeRepair, authorizeRepairDetail, scope, publicKey, origin, authKey, campaign } = settings;
   const selected = selection(settings), {table, columns, keys, spec, requested, name} = selected;
   const url = new URL(origin);
   const path = settings.path ?? "/admin/tsuifuda-unprotect";
   if (typeof authorize !== "function" || typeof authorizeRow !== "function" || typeof scope !== "function" ||
       (authorizeComparison !== undefined && typeof authorizeComparison !== "function") ||
+      (authorizeRepair !== undefined && typeof authorizeRepair !== "function") ||
+      (authorizeRepairDetail !== undefined && (typeof authorizeRepairDetail !== "function" || typeof authorizeRepair !== "function")) ||
       typeof db?.select !== "function" || typeof db?.update !== "function" || !keyId(campaign) ||
       !/^04[a-f0-9]{128}$/.test(publicKey ?? "") || authKey?.algorithm?.name !== "HMAC" || authKey.algorithm.hash?.name !== "SHA-256" ||
       authKey.algorithm.length < 256 ||
@@ -146,6 +149,10 @@ export function createUnprotectionHandler(settings) {
   const signed = (kind,row) => [kind, name, campaign, publicKey, definition, stableKeys(row.ids), row.id, row.raw];
   const ticketFor = (row,actor,expires,mode) => [...signed(mode === "compare" ? "compare-ticket-v1" : "ticket-v1",row), actor.subject, actor.deviceId, expires,
     requested.map(field => row.plain[field])];
+  const repairTicketFor = (row,actor,expires,values,reviewed=false) =>
+    [...signed(reviewed?"reviewed-repair-ticket-v1":"repair-ticket-v1",row),
+    actor.subject,actor.deviceId,expires,row.marker,requested.map(field => row.plain[field]),requested.map(field => values[field])];
+  const repairContext = (actor,row) => ({actor,table:name,ids:row.ids,recordId:row.id,fields:[...requested]});
   const receiptFor = (row,values) => sign([...signed("receipt-v1",row), requested.map(field => values[field])]);
   async function ensureRow(request, actor, row) {
     if (!validKeys(row.ids) || !await authorizeRow(request, { actor, table:name, ids:row.ids, recordId:row.id })) {
@@ -168,8 +175,11 @@ export function createUnprotectionHandler(settings) {
     return {format:fieldFormat,fields:Object.fromEntries(entries),...(entries.length < requested.length ? {legacy:payload.legacy} : {})};
   }
   async function one(request, actor, filter, input) {
-    if (!validKeys(input.ids) || !Number.isSafeInteger(input.expires) || input.expires < Date.now() ||
-        input.expires > Date.now()+180000 || typeof input.ticket !== "string" || !/^[a-f0-9]{64}$/.test(input.ticket) ||
+    const repairing=input.action==="repair", comparison=input.action==="compare";
+    const showDetails=typeof authorizeRepairDetail==="function";
+    const now=Date.now();
+    if ((repairing && input.confirm!==true) || !validKeys(input.ids) || !Number.isSafeInteger(input.expires) || input.expires < now ||
+        input.expires > now+(repairing?repairWindow:180000) || typeof input.ticket !== "string" || !/^[a-f0-9]{64}$/.test(input.ticket) ||
         !input.values || Object.getPrototypeOf(input.values) !== Object.prototype ||
         Object.keys(input.values).length !== requested.length ||
         requested.some(field => !Object.hasOwn(input.values,field) || !valueMatchesField(spec[field],input.values[field]))) {
@@ -179,22 +189,39 @@ export function createUnprotectionHandler(settings) {
     const [row] = await db.select(readSelection).from(table).where(match).limit(1);
     if (!row) throw fail("conflict");
     await ensureRow(request,actor,row);
-    const comparison = input.action === "compare";
-    if (!comparison) {
+    if (repairing && (typeof authorizeRepair!=="function" ||
+        await authorizeRepair(request,repairContext(actor,row))!==true)) throw fail("forbidden",403);
+    if (repairing && showDetails && await authorizeRepairDetail(request,repairContext(actor,row))!==true) throw fail("forbidden",403);
+    if (!comparison && !repairing) {
       const status = await currentStatus(row);
       if (status === "done") throw fail("already-processed");
       if (status === "review") throw fail("conflict");
     }
-    const validTicket = await crypto.subtle.verify("HMAC",authKey,unhex(input.ticket),
-      encode(ticketFor(row,actor,input.expires,input.action)));
+    const proof=repairing ? repairTicketFor(row,actor,input.expires,input.values,showDetails) :
+      ticketFor(row,actor,input.expires,input.action);
+    const validTicket = await crypto.subtle.verify("HMAC",authKey,unhex(input.ticket),encode(proof));
     if (!validTicket) throw fail("conflict");
-    if (comparison) return {state:requested.every(field => Object.is(row.plain[field],input.values[field])) ? "match" : "different"};
-    if (requested.some(field => row.plain[field] !== null && !Object.is(row.plain[field],input.values[field]))) throw fail("conflict");
+    if (comparison) {
+      const fields=requested.filter(field => !Object.is(row.plain[field],input.values[field]));
+      const outcome={state:fields.length?"different":"match"};
+      // An absent destination on a pending row is normal, not an overwrite to authorize.
+      const needsRepair=row.marker!==null ? fields.length>0 || await currentStatus(row)==="review" :
+        fields.some(field => row.plain[field]!==null);
+      if (needsRepair && typeof authorizeRepair==="function" &&
+          await authorizeRepair(request,repairContext(actor,row))===true &&
+          (!showDetails || await authorizeRepairDetail(request,repairContext(actor,row))===true)) {
+        const expires=Date.now()+repairWindow;
+        outcome.repair={ticket:await sign(repairTicketFor(row,actor,expires,input.values,showDetails)),expires,fields,
+          ...(showDetails ? {current:Object.fromEntries(fields.map(field=>[field,row.plain[field]]))} : {})};
+      }
+      return outcome;
+    }
+    if (!repairing && requested.some(field => row.plain[field] !== null && !Object.is(row.plain[field],input.values[field]))) throw fail("conflict");
     const copy = Object.fromEntries(requested.map(field => [field,input.values[field]]));
     const tagged = await receiptFor(row,copy);
     const onlyOne = sql`(${db.select({n:sql`count(*)`}).from(table).where(match)}) = 1`;
     const changed = await db.update(table).set({ ...copy, [receipt]:tagged })
-      .where(and(match,onlyOne,sameBytes(idColumn,row.id),sameBytes(bodyColumn,row.raw),isNull(marker),
+      .where(and(match,onlyOne,sameBytes(idColumn,row.id),sameBytes(bodyColumn,row.raw),sameBytes(marker,repairing?row.marker:null),
         ...requested.map(field => sameColumnValue(destinations[field],row.plain[field]))))
       .returning({marker,plain:destinations});
     if (changed.length !== 1 || changed[0].marker !== tagged ||
@@ -207,20 +234,20 @@ export function createUnprotectionHandler(settings) {
       if (requestUrl.origin !== origin || requestUrl.pathname !== path || request.method !== "POST" ||
           request.headers.get("origin") !== origin) throw fail("forbidden",403);
       const input = await jsonBody(request);
-      if (!["preview","next","write","audit","recheck","compare"].includes(input.action)) throw fail("bad-request",400);
+      if (!["preview","next","write","audit","recheck","compare","repair"].includes(input.action)) throw fail("bad-request",400);
       // The host verifies existing admin permissions AND the active device. Never trust a device ID from body.
       const actor = await authorize(request,{action:input.action,table:name,fields:[...requested]});
       if (!actor || !keyId(actor.subject) || !keyId(actor.deviceId)) throw fail("forbidden",403);
       // A comparison is a plaintext equality check. The host must explicitly authorize that access.
       let canCompare;
-      if (["preview","recheck","compare"].includes(input.action)) {
+      if (["preview","recheck","compare","repair"].includes(input.action)) {
         canCompare = typeof authorizeComparison === "function" && await authorizeComparison(request,actor) === true;
         if (!canCompare && input.action !== "preview") throw fail("forbidden",403);
       }
       const filter = scope(actor);
       if (!filter || typeof filter.getSQL !== "function") throw fail("forbidden",403);
       await prepared();
-      if (input.action === "write" || input.action === "compare") return response(await one(request,actor,filter,input));
+      if (["write","compare","repair"].includes(input.action)) return response(await one(request,actor,filter,input));
       const cursor = input.cursor ?? null;
       if (cursor !== null && !validKeys(cursor)) throw fail("bad-request",400);
       const after = cursor === null ? undefined : or(...keys.map(({key,column},index) =>
