@@ -18,13 +18,17 @@ export function createProtectedFieldsWriter<const Names extends readonly string[
   fields: Names;
 }): (recordId: string, values: Record<Names[number], string>) => Promise<ProtectedEnvelope>;
 
-export function protectedColumns(): {
-  protectedRecordId: import("drizzle-orm/column-builder").NotNull<
-    import("drizzle-orm/sqlite-core").SQLiteTextBuilderInitial<"protected_record_id", [string, ...string[]]>
-  >;
-  protectedDetails: import("drizzle-orm/column-builder").NotNull<SQLiteCustomColumnBuilder<
-    ConvertCustomConfig<"protected_details", { data: ProtectedEnvelope; driverData: string }>
-  >>;
+type ProtectedIdBuilder = import("drizzle-orm/sqlite-core").SQLiteTextBuilderInitial<"protected_record_id", [string, ...string[]]>;
+type ProtectedDetailsBuilder = SQLiteCustomColumnBuilder<
+  ConvertCustomConfig<"protected_details", { data: ProtectedEnvelope; driverData: string }>
+>;
+export function protectedColumns(options: { nullable: true }): {
+  protectedRecordId: ProtectedIdBuilder;
+  protectedDetails: ProtectedDetailsBuilder;
+};
+export function protectedColumns(options?: { nullable?: false }): {
+  protectedRecordId: import("drizzle-orm/column-builder").NotNull<ProtectedIdBuilder>;
+  protectedDetails: import("drizzle-orm/column-builder").NotNull<ProtectedDetailsBuilder>;
 };
 
 type SQLiteTable = import("drizzle-orm/sqlite-core").SQLiteTable;
@@ -41,4 +45,7 @@ export function createProtectedStore<const C extends Config>(options: {
   save<T extends SQLiteTable & { _: { name: Extract<keyof C, string> } }>(
     table: T, values: ProtectedInsert<T, C>,
   ): Promise<{ recordId: string }>;
+  update<T extends SQLiteTable & { _: { name: Extract<keyof C, string> } }>(
+    table: T, id: string | number | bigint, values: Partial<ProtectedInsert<T, C>>,
+  ): Promise<{ status: "updated"; recordId?: string } | { status: "not-found" | "conflict" }>;
 };

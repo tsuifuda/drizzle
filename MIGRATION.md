@@ -8,6 +8,26 @@ Run this from a trusted write process with access to the existing table and its 
 2. Run one batch at a time. Persist the returned cursor for each run. On `blocked`, fix the reported problem and retry from that cursor. Do not advance past an unprocessed row. The save must compare the old revision and write the encrypted record ID and envelope together.
 3. Count rows still missing an envelope or encrypted record ID, and verify you can open the migrated records with their stored encrypted record IDs. Only then cut over reads and plan removal of the plaintext columns. The helper never deletes plaintext. Historical backups and exports need a separate retention plan.
 
+## Keep legacy writes working during transition
+
+Add nullable encrypted storage columns without changing the old columns. Enable mirroring only for the named tables in the same protection config. The old text columns must match the configured property names.
+
+```ts
+const protection = defineProtection(
+  { inquiries: ["name", "contact"] },
+  { mirrorLegacyPlaintext: ["inquiries"] },
+);
+// In the existing Drizzle schema, keep name and contact and add:
+const encryptionColumns = protectedColumns({ nullable: true });
+
+await store.save(inquiries, { id, name, contact, status: "new" });
+await store.update(inquiries, id, { contact: nextContact });
+```
+
+Each protected save or edit writes the old and encrypted values in a single database statement. Existing code that reads the old columns can keep reading them during the trial. Route **all writes to protected values** through the adapter, including imports and background jobs: raw SQL and ordinary Drizzle updates bypass mirroring. An edit uses a single primary key and refuses an intervening protected edit. A partial edit in transition mode uses the remaining values from the old columns; a partial edit outside transition mode must instead supply the full protected set.
+
+This mode is not protection against a database copy: plaintext is still stored. After the backfill and verification, stop mirroring, switch the write schema to the non-null encrypted columns, and remove old plaintext columns in a separate, verified step. Do not silently turn mirroring on in a production table.
+
 ## Preview encryption or removal
 
 Add the following npm script to the integrating app.

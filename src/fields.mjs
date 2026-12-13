@@ -8,8 +8,11 @@ export function defineProtectedFields(...names) {
   return Object.freeze([...names]);
 }
 
+const transitionTables = new WeakMap();
+export const legacyPlaintextTables = config => transitionTables.get(config) ?? [];
+
 /** A browser-safe map from actual SQL table names to protected field lists. */
-export function defineProtection(tables) {
+export function defineProtection(tables, { mirrorLegacyPlaintext = [] } = {}) {
   if (!tables || Object.getPrototypeOf(tables) !== Object.prototype &&
       Object.getPrototypeOf(tables) !== null || Reflect.ownKeys(tables).length === 0) {
     throw new TypeError("Invalid protection configuration");
@@ -22,5 +25,10 @@ export function defineProtection(tables) {
     }
     config[table] = defineProtectedFields(...tables[table]);
   }
+  if (!Array.isArray(mirrorLegacyPlaintext) || new Set(mirrorLegacyPlaintext).size !== mirrorLegacyPlaintext.length ||
+      mirrorLegacyPlaintext.some(name => typeof name !== "string" || !Object.hasOwn(config, name))) {
+    throw new TypeError("Invalid legacy plaintext migration table");
+  }
+  transitionTables.set(config, Object.freeze([...mirrorLegacyPlaintext]));
   return Object.freeze(config);
 }

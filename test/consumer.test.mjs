@@ -98,3 +98,60 @@ test("a single configuration drives inserts and rejects omissions before SQL or 
       spec.inquiries), { name: a.name, contact: a.contact });
   } finally { raw.close(); }
 });
+
+test("legacy mirroring keeps NOT NULL columns working and never overwrites an intervening edit", async () => {
+  const inquiries = sqliteTable("inquiries", { id: text().primaryKey(), name: text().notNull(), contact: text().notNull(),
+    status: text().notNull(), ...protectedColumns({ nullable: true }) });
+  const schema = { inquiries };
+  const raw = new DatabaseSync(":memory:");
+  try {
+    raw.exec(`CREATE TABLE inquiries(id TEXT PRIMARY KEY, name TEXT NOT NULL, contact TEXT NOT NULL,
+      status TEXT NOT NULL, protected_record_id TEXT UNIQUE, protected_details TEXT);
+      INSERT INTO inquiries VALUES ('old', 'Legacy Person', 'before@example.invalid', 'new', NULL, NULL);`);
+    const db = drizzle(async (sql, params, method) => {
+      const statement = raw.prepare(sql);
+      if (method === "run") { statement.run(...params); return { rows: [] }; }
+      return { rows: statement.all(...params).map(row => Object.values(row)) };
+    });
+    const left = createThresholdShare(), right = createThresholdShare();
+    const publicKey = combineThresholdPublicShares(left.publicShare, right.publicShare);
+    let duringWrite;
+    let reject = false;
+    const registry = { configuration: async () => ({ vaultId: "example", publicKey }),
+      register: async () => { duringWrite?.(); return !reject; } };
+    assert.throws(() => createProtectedStore({ db, schema, registry,
+      protection: defineProtection({ inquiries: ["name", "contact"] }) }), /does not match/);
+    assert.throws(() => defineProtection({ inquiries: ["name"] }, { mirrorLegacyPlaintext: ["other"] }), /migration table/);
+    const protection = defineProtection({ inquiries: ["name", "contact"] }, { mirrorLegacyPlaintext: ["inquiries"] });
+    const store = createProtectedStore({ db, schema, protection, registry });
+    const row = id => raw.prepare("SELECT * FROM inquiries WHERE id=?").get(id);
+    const open = record => {
+      const envelope = JSON.parse(record.protected_details);
+      return openThresholdRecord(publicKey, record.protected_record_id, envelope, left.secret,
+        makeThresholdContribution(right.secret, envelope.enc)).then(JSON.parse);
+    };
+    reject = true;
+    await assert.rejects(store.update(inquiries, "old", { contact: "not-written@example.invalid" }), /register/);
+    assert.equal(row("old").contact, "before@example.invalid");
+    assert.equal(row("old").protected_details, null);
+    reject = false;
+    const created = { id: "new", name: "Example Person", contact: "new@example.invalid", status: "new" };
+    const saved = await store.save(inquiries, created);
+    assert.equal(row("new").protected_record_id, saved.recordId);
+    assert.equal(row("new").name, created.name);
+    assert.deepEqual(await open(row("new")), { name: created.name, contact: created.contact });
+    const updated = await store.update(inquiries, "old", { contact: "after@example.invalid" });
+    assert.equal(updated.status, "updated");
+    assert.equal(row("old").contact, "after@example.invalid");
+    assert.deepEqual(await open(row("old")), { name: "Legacy Person", contact: "after@example.invalid" });
+    await store.update(inquiries, "old", { status: "closed" });
+    assert.equal(row("old").protected_record_id, updated.recordId);
+    assert.equal(row("old").status, "closed");
+
+    duringWrite = () => raw.prepare("UPDATE inquiries SET name=? WHERE id='old'").run("Intervening Person");
+    assert.deepEqual(await store.update(inquiries, "old", { contact: "should-not-write@example.invalid" }), { status: "conflict" });
+    assert.equal(row("old").name, "Intervening Person");
+    assert.equal(row("old").contact, "after@example.invalid");
+    assert.equal(row("old").protected_record_id, updated.recordId);
+  } finally { raw.close(); }
+});

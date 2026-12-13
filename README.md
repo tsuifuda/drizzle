@@ -41,7 +41,7 @@ await store.save(schema.inquiries, {
 });
 ```
 
-The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts; the adapter does not modify ordinary Drizzle calls. The browser can read the same field list as `protection.inquiries`. Changing the field list does not rewrite existing ciphertext: plan a migration before switching the read code for those rows.
+The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts and `store.update(table, id, changes)` for edits. To change protected fields outside transition mode, send the full set of protected values from an authorized workflow; the write server does not decrypt existing values. Ordinary Drizzle calls are not intercepted. The browser can read the same field list as `protection.inquiries`. Changing the field list does not rewrite existing ciphertext: plan a migration before switching the read code for those rows.
 
 ## Wire up Relay or use the lower-level API
 
@@ -89,9 +89,11 @@ Return only the unprotected columns the list view needs. For details, check the 
 In the Kamibiyori demo, an unlocked list can show contract numbers for up to five minutes in the same tab. Message bodies and contact details require separate authentication for each inquiry. Reusing authentication still requires the decryption service to respond for each protected record.
 
 - Do not reuse record IDs. Relay registration and your database write are separate operations. If the write fails after registration, retry with a new ID and decide how to monitor or clean up unused registrations.
-- The integrating application is responsible for collecting plaintext safely, keeping it out of logs, and enforcing access permissions. This adapter does not assign reading permissions. Searching encrypted names, editing encrypted records, and PostgreSQL or MySQL support are outside the initial scope.
+- The integrating application is responsible for collecting plaintext safely, keeping it out of logs, and enforcing access permissions. This adapter does not assign reading permissions. Searching encrypted names and PostgreSQL or MySQL support are outside the initial scope.
 
 ## Migrate existing data
+
+If the old columns must remain usable during testing, explicitly enable [temporary legacy mirroring](MIGRATION.md#keep-legacy-writes-working-during-transition). The same save and update functions write both copies. It is off by default.
 
 The [backfill helper](MIGRATION.md) encrypts existing rows in batches and lets you resume from a checkpoint. It does not remove your original plaintext columns.
 

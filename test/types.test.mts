@@ -22,3 +22,15 @@ store.save(inquiries, { id: "x", status: "new", name: "fictional" });
 store.save(inquiries, { id: "x", status: "new", name: "fictional", contact: "x", protectedRecordId: "external" });
 // @ts-expect-error Unconfigured tables are not accepted.
 store.save(notes, { id: "x" });
+const transitionSchema = {
+  inquiries: sqliteTable("inquiries", {
+    id: text().primaryKey(), status: text().notNull(), name: text().notNull(), contact: text().notNull(),
+    ...protectedColumns({ nullable: true }),
+  }),
+};
+const transition = defineProtection({ inquiries: ["name", "contact"] }, { mirrorLegacyPlaintext: ["inquiries"] });
+const transitionalStore = createProtectedStore({ db, registry, schema: transitionSchema, protection: transition });
+transitionalStore.save(transitionSchema.inquiries, { id: "x", status: "new", name: "fictional", contact: "x@example.invalid" });
+transitionalStore.update(transitionSchema.inquiries, "x", { contact: "updated@example.invalid" });
+// @ts-expect-error An unknown table cannot enable plaintext mirroring.
+defineProtection({ inquiries: ["name"] }, { mirrorLegacyPlaintext: ["other"] });
