@@ -6,6 +6,14 @@ const strings = {
     confirm:"I understand that these values will become plaintext in the database.", checking:"Checking scope…",
     start:"Authenticate and start", pause:"Pause", resume:"Authenticate and resume", again:"Refresh counts", refreshing:"Refreshing counts…",
     scope:(data)=>(data.snapshots.length>1?data.snapshots.length+" tables":data.table+" · "+data.fields.join(", "))+" · "+data.pending+" pending / "+data.done+" written back / "+data.review+" need review",
+    hideValues:"Hide values", resumeWork:"Resume with passkey", reopenWork:"Show results with passkey", restartWork:"Discard progress and start over",
+    restartConfirm:"Discard the saved review and pending actions? Changes already saved to the database are kept.",
+    locked:(n)=>"Values are hidden. Last known differences: "+n+".",
+    opening:"Opening results", authenticating:"Waiting for your passkey…", returnToTab:"Return to this tab to continue.",
+    authRetry:"Passkey verification did not complete. Try opening the results again.",
+    reopenRetry:"Could not reopen the results. The saved progress is still available; try again.",
+    resolved:"No differences remain.", needsAttention:(n)=>n+" records still need review.",
+    pausedWork:"Work is paused. Resume with your passkey; completed records are not repeated.",
     tableCount:(n)=>n+" tables", mismatches:(n)=>n+" different", noEligible:"No records in this table can be written back.", tables:"Compared tables",
     writing:"Writing back", auditing:"Checking write-back", comparing:"Comparing values", noRows:"No records in scope.",
     recheck:"Decrypt and compare", recheckHelp:"Use your passkey to decrypt every record in scope and compare it with the stored value. This does not write to the database.",
@@ -34,6 +42,14 @@ const strings = {
     confirm:"DBに平文が保存されることを確認しました。", checking:"対象を確認中…", start:"認証して平文で保存",
     pause:"一時停止", resume:"再認証して保存を再開", again:"件数を更新", refreshing:"件数を更新中…",
     scope:(data)=>(data.snapshots.length>1?"対象 "+data.snapshots.length+"テーブル":data.table+"・"+data.fields.join("、"))+"｜未処理 "+data.pending+"件／平文保存済み "+data.done+"件／要確認 "+data.review+"件",
+    hideValues:"値を隠す", resumeWork:"パスキーで再開", reopenWork:"パスキーで結果を開く", restartWork:"進捗を破棄してやり直す",
+    restartConfirm:"保存した進捗と未実行の操作を破棄しますか？ DBに保存済みの変更は残ります。",
+    locked:(n)=>"値は非表示です。前回確認した不一致： "+n+"件。",
+    opening:"差分を表示中", authenticating:"パスキーの認証待ちです…", returnToTab:"このタブに戻ると処理を続けます。",
+    authRetry:"パスキーの認証が完了しませんでした。もう一度お試しください。",
+    reopenRetry:"差分を表示できませんでした。進捗は残っているので、もう一度お試しください。",
+    resolved:"不一致はありません。", needsAttention:(n)=>n+"件は要確認です。",
+    pausedWork:"一時停止しました。パスキーで再開すると、完了した行を除いて続けます。",
     tableCount:(n)=>"対象 "+n+"テーブル", mismatches:(n)=>"不一致 "+n+"件", noEligible:"このテーブルに修正できる行はありません。", tables:"照合したテーブル",
     writing:"復号した値を保存中", auditing:"保存結果を確認中", comparing:"再照合中", noRows:"対象のデータがありません。",
     recheck:"復号して照合", recheckHelp:"パスキーで対象の全件を復号し、現在のDBの値と比べます。DBの値は変更しません。",
@@ -127,6 +143,17 @@ export function registerUnprotectWidget() {
         .active-table { font-weight:700; overflow-wrap:anywhere }
         .page-nav, .table-window { overflow-anchor:none }
         .table-window { display:block }
+        .result-zone { display:block; margin-top:1.1rem; padding-top:.9rem; border-top:1px solid var(--tsuifuda-border,#c9d0d3) }
+        .result-header { display:flex; align-items:center; justify-content:space-between; gap:.4rem .8rem }
+        .result-header h3 { font-size:1.15em; margin:0; min-inline-size:0; overflow-wrap:anywhere }
+        .value-toggle, .resume-secondary { background:none; color:var(--tsuifuda-accent,#235e63); border:0; padding:.35rem .5rem }
+        .lock-panel { display:block; margin-top:.55rem }
+        .lock-panel p { margin:0 0 .5rem }
+        .lock-actions { display:flex; align-items:center; gap:.4rem .75rem }
+        .resume-primary { color:var(--tsuifuda-on-accent,#fff); background:var(--tsuifuda-accent,#235e63); border:0;
+          font-weight:600; padding:.55rem .8rem }
+        .resume-primary:disabled, .resume-secondary:disabled { opacity:.6 }
+        .results { margin-top:.5rem }
         .results legend { font-size:1.15rem; font-weight:700; overflow-wrap:anywhere }
         .results-bar, .page-nav { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:.45rem; margin:.5rem 0 }
         .results-bar button { background:var(--tsuifuda-accent,#235e63); color:var(--tsuifuda-on-accent,#fff); border:0; font-weight:600 }
@@ -173,6 +200,16 @@ export function registerUnprotectWidget() {
       const recheck=make("button",s.recheck), recheckHelp=make("p",s.recheckHelp);
       comparisonPanel.append(recheckHelp,recheck);
       for (const button of [start,pause,refresh,recheck]) button.type="button";
+      const resultZone=make("div"), resultHeader=make("div"), resultTitle=make("h3",s.repairTitle),
+        lockPanel=make("div"), lockActions=make("div"), panelStatus=make("p"),
+        hideValues=make("button",s.hideValues), unlockResults=make("button",s.resumeWork), restartWork=make("button",s.restartWork);
+      resultZone.className="result-zone";resultHeader.className="result-header";
+      lockPanel.className="lock-panel";lockActions.className="lock-actions";
+      hideValues.className="value-toggle";unlockResults.className="resume-primary";restartWork.className="resume-secondary";
+      hideValues.type=unlockResults.type=restartWork.type="button";
+      panelStatus.setAttribute("aria-live","polite");
+      resultHeader.append(resultTitle,hideValues);
+      lockActions.append(unlockResults,restartWork);lockPanel.append(panelStatus,lockActions);
       const progressArea=make("div");
       progressArea.className="progress";
       const progressText=make("p"), progress=make("progress");
@@ -204,33 +241,68 @@ export function registerUnprotectWidget() {
       for (const button of [repairButton,bulkButton,confirmWrite,cancelWrite,prev,next]) button.type="button";
       bulkButton.className="bulk";repairBar.append(repairButton,bulkButton);confirmBox.append(confirmText,confirmWrite,cancelWrite);
       pageNav.append(prev,pageText,next);
+      repairTitle.hidden=true;
+      repairArea.setAttribute("aria-label",s.repairTitle);
       repairArea.append(repairTitle,tablePicker,activeHeading,repairBar,confirmBox,pageNav,tableWindow,emptyTable);
+      resultZone.append(resultHeader,lockPanel,repairArea);
       controls.append(start,pause);
-      wrap.append(title,scopeHeader,warning,label,controls,comparisonPanel,progressArea,status,repairArea);
+      wrap.append(title,scopeHeader,warning,label,controls,comparisonPanel,progressArea,status,resultZone);
       const root = this.#root;
       root.replaceChildren(style,wrap);
 
       let preview, unlock, controller, running=false, starting=false, preparing=false, resumed=false;
-      let generation=0, candidates=[], groups=[], active, confirmMode=null, expiryTimer;
+      let generation=0, candidates=[], groups=[], active, confirmMode=null, locked=false, authorized=false, authenticating=false;
+      let reopening=false, awaitingVisible=false, reopenCount=0, reopenTotal=0, cancelVisibilityWait, lockNotice="";
+      let saved={job:null,result:null,attention:0};
+      const targetUrls=new Set(targets.map(target=>target.url));
+      const storageKey="tsuifuda:unprotect:checkpoint-v1:"+JSON.stringify([...targetUrls]);
+      const remember=()=>{
+        try {
+          if (saved.job || saved.result?.marks.length || saved.attention) sessionStorage.setItem(storageKey,JSON.stringify(saved));
+          else sessionStorage.removeItem(storageKey);
+        } catch { /* Private browsing or storage quota: the current tab can still resume. */ }
+      };
+      try {
+        const cached=JSON.parse(sessionStorage.getItem(storageKey)??"null");
+        if (cached && (cached.job || Array.isArray(cached.result?.marks))) {
+          const marks=[...(cached.result?.marks??[]),...(cached.job?.queue??[])];
+          if (marks.every(mark=>targetUrls.has(mark.url) && typeof mark.resume==="string")) {
+            saved={job:cached.job??null,result:cached.result??null,attention:cached.attention??0};
+            locked=!!saved.job||!!saved.result?.marks.length;
+          }
+        }
+      } catch { /* Nothing to recover. */ }
       const pages=new Map();
       const selected=new Set(), pageSize=10;
-      const bulkTargets=()=>candidates.filter(row=>row.different && row.expires>Date.now());
+      const bulkTargets=()=>candidates.filter(row=>row.different);
       const confirmTargets=()=>confirmMode==="all"?bulkTargets():[...selected];
       const update = () => {
         const canWrite=!!preview?.pending && !preview.review;
         const busy=starting || running || preparing;
         start.hidden=label.hidden=warning.hidden=!canWrite;
-        start.disabled=!canWrite || !confirmed.checked || !unlock || busy;
+        start.disabled=!canWrite || !confirmed.checked || !unlock || busy || locked;
         const canCompare=!!preview?.total && preview.canCompare===true;
         comparisonPanel.hidden=!canCompare;
-        recheck.disabled=!canCompare || !unlock || busy;
+        recheck.disabled=!canCompare || !unlock || busy || locked;
+        const hasResults=!!candidates.length && canCompare;
+        const showLocked=locked||reopening;
+        resultZone.hidden=!hasResults&&!showLocked;
+        lockPanel.hidden=!showLocked;
+        hideValues.hidden=!hasResults||showLocked;
+        unlockResults.hidden=!showLocked||reopening;
+        unlockResults.textContent=saved.job?s.resumeWork:s.reopenWork;
+        unlockResults.disabled=busy || !unlock;
+        restartWork.hidden=!showLocked||reopening;
+        restartWork.disabled=busy;
+        panelStatus.textContent=awaitingVisible?s.returnToTab:authenticating?s.authenticating:
+          reopening?s.opening+" "+reopenCount+" / "+reopenTotal:showLocked?(lockNotice||lockMessage()):"";
         pause.hidden=!running;
         controls.hidden=!canWrite && !running;
         refresh.setAttribute("aria-disabled",String(busy));
         refresh.setAttribute("aria-busy",String(preparing));
         confirmed.disabled=busy;
         if (!running) start.textContent = resumed ? s.resume : s.start;
-        repairArea.hidden=(!candidates.length && groups.length<2) || !canCompare;
+        repairArea.hidden=showLocked || !hasResults;
         repairArea.disabled=busy;
         repairButton.textContent=s.repairButton(selected.size);
         repairButton.disabled=!selected.size || busy || !!confirmMode;
@@ -275,17 +347,20 @@ export function registerUnprotectWidget() {
           const nextPreview={...snapshots[0],...counts,total,canCompare,snapshots,
             comparableTotal:snapshots.filter(item=>item.canCompare).reduce((n,item)=>n+item.total,0)};
           // Prepare before the click so the SDK can start WebAuthn with a user gesture.
-          if ((counts.pending && !counts.review) || canCompare) {
+          if ((counts.pending && !counts.review) || canCompare || locked) {
             const operation=await prepareUnlock();
             if (version!==generation) return false;
             if (typeof operation!=="function") throw new Error();
             unlock=operation;
           }
           preview=nextPreview;
-          if (groups.some(group=>!snapshots.some(item=>item.url===group.url && item.table===group.table && item.canCompare))) showCandidates([]);
+          if (groups.some(group=>!snapshots.some(item=>item.url===group.url && item.table===group.table && item.canCompare))) {
+            if (!locked) lock();
+          }
           summary.textContent=s.scope(preview);
           const unchanged=previous && JSON.stringify(previous.snapshots)===JSON.stringify(snapshots);
-          status.textContent=keepUnchangedStatus && unchanged && previousStatus!==s.blocked ? previousStatus :
+          status.textContent=locked ? lockMessage() :
+            keepUnchangedStatus && unchanged && previousStatus!==s.blocked ? previousStatus :
             counts.review?s.conflict:counts.pending?"":total?s.done:s.noRows;
           return true;
         } catch {
@@ -316,7 +391,7 @@ export function registerUnprotectWidget() {
         const records=visibleCandidates(), group=groups.find(item=>item.url===active);
         const page=pages.get(active)??0;
         const first=page*pageSize, last=Math.min(first+pageSize,records.length);
-        repairTitle.textContent=s.repairTitle+(groups.length===1?" · "+labelFor(group):"");
+        resultTitle.textContent=s.repairTitle+(groups.length===1&&!locked?" · "+labelFor(group):"");
         activeHeading.hidden=groups.length<2;
         activeHeading.textContent=groups.length>1?labelFor(group)+" · "+s.mismatches(group?.different??0):"";
         pageText.textContent=s.page(first+1,last,records.length);
@@ -355,6 +430,12 @@ export function registerUnprotectWidget() {
         }
         body.replaceChildren(fragment);update();
       };
+      const rememberView=()=>{
+        if (saved.result&&active) {
+          saved.result.view={url:active,page:pages.get(active)??0};
+          remember();
+        }
+      };
       const renderTables=()=>{
         const query=findTable.value.trim().toLocaleLowerCase();
         const matches=new Set(groups.filter(group=>labelFor(group).toLocaleLowerCase().includes(query)));
@@ -372,22 +453,32 @@ export function registerUnprotectWidget() {
       tablePick.onchange=()=>{
         if (!groups.some(group=>group.url===tablePick.value)) return;
         preserveListPosition(activeHeading,()=>{
-          active=tablePick.value;confirmMode=null;renderRows();
+          active=tablePick.value;confirmMode=null;renderRows();rememberView();
         });
       };
       const showCandidates=(rows,newGroups=[])=>{
-        clearTimeout(expiryTimer);candidates=rows;groups=newGroups;
+        candidates=rows;groups=newGroups;
         if (!groups.some(item=>item.url===active && (rows.some(row=>row.url===active)||item.different))) {
           active=(groups.find(item=>item.different)||groups[0])?.url;
         }
-        pages.clear();confirmMode=null;selected.clear();findTable.value="";tableWindow.style.minBlockSize="";renderTables();renderRows();
-        if (rows.length) {
-          const earliest=rows.reduce((time,row)=>Math.min(time,row.expires),Infinity);
-          expiryTimer=setTimeout(()=>{
-            showCandidates([]);
-            if (!starting && !running) status.textContent=s.repairExpired;
-          },Math.max(0,earliest-Date.now()));
+        pages.clear();
+        const view=saved.result?.view;
+        if (view && groups.some(group=>group.url===view.url)) {
+          active=view.url;
+          const last=Math.max(0,Math.ceil(rows.filter(row=>row.url===active).length/pageSize)-1);
+          if (Number.isSafeInteger(view.page)) pages.set(active,Math.max(0,Math.min(view.page,last)));
         }
+        confirmMode=null;selected.clear();findTable.value="";tableWindow.style.minBlockSize="";renderTables();renderRows();
+      };
+      const lockMessage=()=>saved.job?s.pausedWork:
+        s.locked(saved.result?.groups?.reduce((n,group)=>n+group.different,0)??0);
+      const lock=()=>{
+        if (locked || (!saved.job && !saved.result?.marks.length && !running)) return;
+        locked=true;authorized=false;reopening=false;lockNotice="";
+        controller?.abort();
+        showCandidates([]);
+        status.textContent=lockMessage();
+        remember();
       };
       const scrollSurface=()=>{
         for (let node=this;node;) {
@@ -422,83 +513,235 @@ export function registerUnprotectWidget() {
         const current=pages.get(active)??0, target=current+offset;
         if (target<0 || target*pageSize>=visibleCandidates().length) return;
         preserveListPosition(pageNav,()=>{
-          pages.set(active,target);confirmMode=null;renderRows();
+          pages.set(active,target);confirmMode=null;renderRows();rememberView();
           if (root.activeElement?.getAttribute("aria-disabled")==="true") pageText.focus({preventScroll:true});
         });
       };
       prev.onclick=()=>goPage(-1);
       next.onclick=()=>goPage(1);
-      const run=async(comparison)=>{
-        if ((comparison?recheck:start).disabled) return;
-        const action=unlock, version=++generation;
-        unlock=undefined; starting=true; update();
-        let session;
+      const rowErrors=new Set(["conflict","forbidden","invalid-checkpoint","already-processed"]);
+      const markFor=row=>({url:row.url,resume:row.resume,different:row.different});
+      const groupFor=(shots,url)=>shots.find(group=>group.url===url);
+      const dropMark=(mark,fixed)=>{
+        const result=saved.result;
+        if (!result) return;
+        result.marks=result.marks.filter(item=>item.resume!==mark.resume);
+        if (fixed && mark.different) {
+          const group=groupFor(result.groups,mark.url);
+          if (group) {group.different=Math.max(0,group.different-1);result.matched++;}
+        }
+      };
+      async function candidateFor(mark,session,signal,cached){
         try {
-          session=await action(); // Runs before any other async call, preserving the user gesture.
-          if (version!==generation || !this.isConnected) return;
-          if (!comparison) resumed=true;
-          starting=false; running=true; controller=new AbortController(); update();
-          const signal=controller.signal;
-          const repairable=[], scannedTables=[];
-          if (comparison) showCandidates([]);
-          let checked=0, matched=0, different=0;
-          const stage=comparison?s.comparing:s.writing, expected=comparison?preview.comparableTotal:preview.pending;
-          const inScope=preview.snapshots.filter(item=>comparison?item.canCompare:item.pending);
-          status.textContent="";
-          showProgress(stage,0,expected);
-          for (const target of inScope) {
-            let cursor=null, tableDifferences=0;
-            const first=repairable.length;
-            do {
-              const page=await api({action:comparison?"recheck":"next",cursor},signal,target.url);
-              for (const {ids,recordId,envelope,ticket,expires} of page.rows) {
-                signal.throwIfAborted();
-                const values=await openProtectedFields(session,{publicKey:page.publicKey,recordId,envelope},target.fields);
-                signal.throwIfAborted();
-                const outcome=await api({action:comparison?"compare":"write",ids,ticket,expires,values},signal,target.url);
-                if (comparison) {
-                  if (outcome.state==="match") matched++;
-                  else if (outcome.state==="different") {different++;tableDifferences++;}
-                  else throw new Error("Unexpected comparison result");
-                  if (outcome.repair) repairable.push({url:target.url,ids,values,different:outcome.state==="different",...outcome.repair});
-                }
-                showProgress(stage,++checked,expected);
-              }
-              cursor=page.cursor;
-            } while (cursor!==null);
-            if (comparison) scannedTables.push({...target,different:tableDifferences,repairable:repairable.length-first});
-          }
-          if (comparison) {
-            showProgress(stage,checked,checked);
-            status.textContent=s.compared(matched,different);
-            showCandidates(repairable,scannedTables);
-          } else {
-            status.textContent=s.verifying;
-            let pending=0, scanned=0;
-            showProgress(s.auditing,0,preview.total);
-            for (const target of preview.snapshots) {
-              let cursor=null;
-              do {
-                const audit=await api({action:"audit",cursor},signal,target.url);
-                pending+=audit.pending;cursor=audit.cursor;
-                scanned+=audit.scanned;
-                showProgress(s.auditing,scanned,preview.total);
-              } while (cursor!==null);
-            }
-            showProgress(s.auditing,scanned,scanned);
-            status.textContent=pending?s.incomplete:s.done;
-            confirmed.checked=false;
-          }
+          const upcoming=await api({action:"resume-row",resume:mark.resume},signal,mark.url);
+          if (upcoming.state!=="ready") return upcoming;
+          const target=groupFor(preview.snapshots,mark.url);
+          if (!target?.canCompare) return {state:"changed"};
+          const values=cached??await openProtectedFields(session,upcoming,target.fields);
+          signal.throwIfAborted();
+          const outcome=await api({action:"compare",ids:upcoming.ids,ticket:upcoming.ticket,expires:upcoming.expires,values,resume:mark.resume},signal,mark.url);
+          return outcome.repair ? {state:"ready",row:{url:mark.url,ids:upcoming.ids,values,different:outcome.state==="different",...outcome.repair}} :
+            {state:outcome.state==="done"?"done":"changed"};
         } catch(error) {
-          status.textContent=controller?.signal.aborted?(comparison?s.pausedComparison:s.cancelled):
-            ["conflict","already-processed"].includes(error?.uiCode)?s.conflict:s.blocked;
-        } finally {
-          session?.close?.();starting=false;running=false;controller=undefined;
-          if (version===generation) {
-            const last=status.textContent;
-            if (await prepare() && (!preview.review || comparison)) {
-              status.textContent=!comparison && last===s.done && preview.pending?s.incomplete:last;
+          if (rowErrors.has(error?.uiCode)) return {state:"changed"};
+          throw error;
+        }
+      }
+      async function restoreResults(session,signal,opened=new Map()){
+        const rows=[], marks=[...saved.result?.marks??[]];
+        if (reopening) {reopenCount=0;reopenTotal=marks.length;update();}
+        for (const mark of marks) {
+          signal.throwIfAborted();
+          const candidate=opened.get(mark.resume)??(await candidateFor(mark,session,signal));
+          signal.throwIfAborted();
+          if (candidate.state==="ready") rows.push(candidate.row);
+          else {
+            dropMark(mark,candidate.state==="done");
+            if (candidate.state!=="done") saved.attention++;
+            remember();
+          }
+          if (reopening) {reopenCount++;update();}
+        }
+        return rows;
+      }
+      function resultMessage(){
+        if (!saved.result) return saved.attention?s.needsAttention(saved.attention):"";
+        const differences=saved.result.groups.reduce((n,group)=>n+group.different,0);
+        return !differences && !saved.attention && !saved.result.marks.length ? s.resolved :
+          s.compared(saved.result.matched,differences)+(saved.attention?" "+s.needsAttention(saved.attention):"");
+      }
+      async function scan(job,session,signal,opened){
+        const comparison=job.kind==="compare";
+        const stage=comparison?s.comparing:s.writing;
+        const expected=comparison?preview.comparableTotal:Math.max(job.checked,job.expected);
+        showProgress(stage,job.checked,expected);
+        for (;job.index<job.urls.length;) {
+          const target=groupFor(preview.snapshots,job.urls[job.index]);
+          if (!target || (comparison&&!target.canCompare)) throw Error("Scope changed");
+          const input={action:comparison?"recheck":"next"};
+          if (job.cursor) input.checkpoint=job.cursor;
+          const page=await api(input,signal,target.url);
+          let count=0, matched=0, different=0;
+          const batch=[];
+          for (const row of page.rows) {
+            signal.throwIfAborted();
+            const values=await openProtectedFields(session,{publicKey:page.publicKey,...row},target.fields);
+            signal.throwIfAborted();
+            const outcome=await api({action:comparison?"compare":"write",ids:row.ids,ticket:row.ticket,expires:row.expires,values},signal,target.url);
+            if (comparison) {
+              if (outcome.state==="match") matched++;
+              else if (outcome.state==="different") different++;
+              else throw Error("Unexpected comparison result");
+              if (outcome.repair) batch.push({url:target.url,ids:row.ids,values,different:outcome.state==="different",...outcome.repair});
             }
+            showProgress(stage,job.checked+(++count),expected);
+          }
+          signal.throwIfAborted();
+          if (comparison) {
+            saved.result.matched+=matched;
+            groupFor(saved.result.groups,target.url).different+=different;
+            for (const row of batch) {
+              saved.result.marks.push(markFor(row));
+              opened.set(row.resume,{state:"ready",row});
+            }
+          }
+          job.checked+=count;
+          if (page.checkpoint===null) {job.index++;job.cursor=null;}
+          else if (typeof page.checkpoint==="string") job.cursor=page.checkpoint;
+          else throw Error("Missing restart cursor");
+          remember();
+        }
+        if (comparison) {
+          showProgress(stage,job.checked,job.checked);
+          return await restoreResults(session,signal,opened);
+        }
+        status.textContent=s.verifying;
+        let pending=0,scanned=0;
+        showProgress(s.auditing,0,preview.total);
+        for (const target of preview.snapshots) {
+          let cursor=null;
+          do {
+            signal.throwIfAborted();
+            const audit=await api({action:"audit",cursor},signal,target.url);
+            pending+=audit.pending;cursor=audit.cursor;scanned+=audit.scanned;
+            showProgress(s.auditing,scanned,preview.total);
+          } while (cursor!==null);
+        }
+        signal.throwIfAborted();
+        showProgress(s.auditing,scanned,scanned);
+        confirmed.checked=false;
+        return pending?s.incomplete:s.done;
+      }
+      async function repair(job,session,signal,opened){
+        let checked=job.written+job.skipped;
+        const expected=checked+job.queue.length;
+        showProgress(s.writing,checked,expected);
+        while (job.queue.length) {
+          signal.throwIfAborted();
+          const mark=job.queue[0];
+          let item=opened.get(mark.resume)??(await candidateFor(mark,session,signal));
+          if (item.state==="ready" && item.row.expires<=Date.now()+1000) {
+            item=await candidateFor(mark,session,signal,item.row.values);
+          }
+          signal.throwIfAborted();
+          let fixed=item.state==="done";
+          if (item.state==="ready") {
+            try {
+              const row=item.row;
+              const result=await api({action:"repair",ids:row.ids,ticket:row.ticket,expires:row.expires,values:row.values,confirm:true},signal,row.url);
+              if (result.state!=="done") throw Error("Unverified write");
+              fixed=true;
+            } catch(error) {
+              // A conflict may have been a response lost after a successful write.
+              if (!rowErrors.has(error?.uiCode)) throw error;
+              const state=await candidateFor(mark,session,signal,item.row.values);
+              fixed=state.state==="done";
+            }
+          }
+          if (fixed) job.written++;
+          else { job.skipped++;saved.attention++; }
+          dropMark(mark,fixed);
+          opened.delete(mark.resume);
+          job.queue.shift();
+          remember();
+          showProgress(s.writing,++checked,expected);
+        }
+        return s.repairResult(job.written,job.skipped)+(job.skipped?" "+s.repairSkipped:"");
+      }
+      const waitToBeVisible=()=>{
+        if (document.visibilityState!=="hidden") return Promise.resolve(true);
+        awaitingVisible=true;update();
+        return new Promise(resolve=>{
+          let timer;
+          const finish=visible=>{
+            clearTimeout(timer);document.removeEventListener("visibilitychange",check);
+            cancelVisibilityWait=undefined;awaitingVisible=false;resolve(visible);
+          };
+          const check=()=>{if(document.visibilityState!=="hidden") finish(true);};
+          cancelVisibilityWait=()=>finish(false);
+          timer=setTimeout(()=>finish(false),30_000);
+          document.addEventListener("visibilitychange",check);
+          check();
+        });
+      };
+      const work=async(kind,mode)=>{
+        if (starting||running||preparing) return;
+        const action=unlock, needsPasskey=mode==="resume"||kind!=="repair"||!authorized;
+        if (needsPasskey&&!action) return;
+        const version=++generation, opened=new Map(candidates.map(row=>[row.resume,{state:"ready",row}]));
+        reopening=mode==="resume" && !saved.job;
+        if (reopening) {reopenCount=0;reopenTotal=saved.result?.marks.length??0;}
+        starting=true;authenticating=needsPasskey;lockNotice="";update();
+        let session, message;
+        try {
+          if (needsPasskey) {
+            try { session=await action(); }
+            finally { authenticating=false; }
+          }
+          if (!this.isConnected || version!==generation) return;
+          if (!(await waitToBeVisible()) || !this.isConnected || version!==generation) {lock();return;}
+          if (mode!=="resume" && kind!=="repair") {
+            const inScope=preview.snapshots.filter(item=>kind==="compare"?item.canCompare:item.pending);
+            saved={job:{kind,urls:inScope.map(item=>item.url),index:0,cursor:null,checked:0,expected:preview.pending},result:null,attention:0};
+            if (kind==="compare") saved.result={marks:[],matched:0,groups:inScope.map(({table,url,label})=>({table,url,label,different:0}))};
+            opened.clear();showCandidates([]);remember();
+          }
+          locked=false;authorized=true;unlock=undefined;starting=false;running=true;
+          controller=new AbortController();const signal=controller.signal;update();
+          const job=saved.job;
+          if (job?.kind==="repair") {
+            message=await repair(job,session,signal,opened);
+            const rows=await restoreResults(session,signal,opened);
+            showCandidates(rows,saved.result?.groups);
+            if (saved.attention) message+=" "+s.needsAttention(saved.attention);
+            else if (!saved.result?.groups.some(group=>group.different)) message+=" "+s.resolved;
+          } else if (job?.kind==="compare") {
+            const rows=await scan(job,session,signal,opened);
+            showCandidates(rows,saved.result.groups);
+            message=resultMessage();
+          } else if (job?.kind==="save") {
+            resumed=true;message=await scan(job,session,signal,opened);
+          } else {
+            const rows=await restoreResults(session,signal);
+            showCandidates(rows,saved.result?.groups);message=resultMessage();
+          }
+          signal.throwIfAborted();
+          saved.job=null;remember();
+          status.textContent=message;
+        } catch(error) {
+          if (mode==="resume" && !controller?.signal.aborted && !saved.job) {
+            lock();lockNotice=session?s.reopenRetry:s.authRetry;status.textContent=lockNotice;
+          } else if (controller?.signal.aborted) status.textContent=lockMessage();
+          else if ((saved.job?.kind==="compare"||saved.job?.kind==="save") && error?.uiCode==="invalid-checkpoint") {
+            saved.job=null;saved.result=null;remember();locked=false;status.textContent=s.repairExpired;
+          } else if (saved.job && (saved.job.kind==="repair"||!rowErrors.has(error?.uiCode))) {
+            lock();status.textContent=saved.job.kind==="repair"?s.repairUnknown:lockMessage();
+          } else status.textContent=s.blocked;
+        } finally {
+          session?.close?.();authenticating=false;awaitingVisible=false;reopening=false;starting=false;running=false;controller=undefined;
+          if (this.isConnected && version===generation) {
+            const last=status.textContent;
+            if (await prepare() && last && !locked) status.textContent=last;
           } else update();
         }
       };
@@ -512,47 +755,31 @@ export function registerUnprotectWidget() {
         const button=confirmMode==="all"?bulkButton:repairButton;
         confirmMode=null;update();button.focus({preventScroll:true});
       };
-      confirmWrite.onclick=async()=>{
-        if (!confirmMode || starting || running || preparing) return;
-        const targets=confirmTargets();
-        if (!targets.length) return;
-        const removed=new Set(), fixed=new Set(), version=++generation;
-        let written=0, skipped=0, unknown=false;
-        starting=true;confirmMode=null;update();
-        try {
-          for (const target of targets) {
-            if (!this.isConnected || generation!==version) break;
-            if (target.expires<=Date.now()) { skipped++;removed.add(target);continue; }
-            try {
-              const result=await api({action:"repair",ids:target.ids,ticket:target.ticket,expires:target.expires,values:target.values,confirm:true},undefined,target.url);
-              if (result.state!=="done") throw Error("Unknown write result");
-              written++; removed.add(target); fixed.add(target);
-            } catch(error) {
-              if (["conflict","forbidden","bad-request"].includes(error?.uiCode)) {
-                skipped++;removed.add(target);
-              } else {
-                unknown=true;removed.add(target);break;
-              }
-            }
-          }
-        } finally {
-          starting=false;
-          if (generation===version) {
-            const unresolved=candidates.filter(item=>!removed.has(item));
-            const remainingGroups=groups.map(group=>({...group,different:group.different-
-              [...fixed].filter(item=>item.url===group.url && item.different).length}));
-            showCandidates(unresolved,remainingGroups);
-            const message=s.repairResult(written,skipped)+(unknown?" "+s.repairUnknown:skipped?" "+s.repairSkipped:"");
-            status.textContent=message;
-            if (await prepare()) status.textContent=message;
-          } else update();
-        }
+      confirmWrite.onclick=()=>{
+        if (!confirmMode || starting || running || preparing || locked) return;
+        const chosen=confirmTargets();
+        if (!chosen.length || chosen.some(row=>!row.resume)) return;
+        saved.job={kind:"repair",queue:chosen.map(markFor),written:0,skipped:0};
+        confirmMode=null;remember();
+        void work("repair");
       };
-      start.onclick=()=>void run(false);
-      recheck.onclick=()=>void run(true);
-      this.#disconnect = () => { generation++; preparing=false; running=false; controller?.abort(); cancelAnimationFrame(scrollFrame); showCandidates([]); };
+      start.onclick=()=>void work("save");
+      recheck.onclick=()=>void work("compare");
+      hideValues.onclick=lock;
+      unlockResults.onclick=()=>void work(saved.job?.kind??"view","resume");
+      restartWork.onclick=()=>{
+        if (restartWork.disabled||!locked||!globalThis.confirm(s.restartConfirm)) return;
+        saved={job:null,result:null,attention:0}; locked=false; authorized=false;
+        remember(); showCandidates([]);void prepare();
+      };
+      const visibility=()=>{if(document.visibilityState==="hidden" && !authenticating) lock();};
+      document.addEventListener("visibilitychange",visibility);
+      this.#disconnect = () => {
+        lock();generation++;controller?.abort();cancelVisibilityWait?.();cancelAnimationFrame(scrollFrame);
+        document.removeEventListener("visibilitychange",visibility);showCandidates([]);
+      };
       confirmed.onchange=update;
-      pause.onclick=()=>controller?.abort();
+      pause.onclick=lock;
       refresh.onclick=()=>{
         if (refresh.getAttribute("aria-disabled")!=="true") void prepare({keepUnchangedStatus:true});
       };

@@ -70,6 +70,9 @@ test("approved terminal restores selected fields in batches without replacing co
     assert.equal(initial.status,200);
     assert.equal(initial.rows.length,5);
     assert.deepEqual(Object.keys(initial.rows[0].envelope.fields),["email","score"]);
+    assert.equal(typeof initial.checkpoint,"string");
+    assert.equal((await run({action:"next",checkpoint:initial.checkpoint})).rows[0].ids.id,6);
+    assert.equal((await run({action:"recheck",checkpoint:initial.checkpoint})).status,403);
     assert.doesNotMatch(JSON.stringify(initial),/not selected|fixture@example.invalid/);
     const realSession={open:(key,id,envelope)=>{
       assert.equal(permitted.get(id),envelope.enc);
@@ -186,6 +189,18 @@ test("approved terminal restores selected fields in batches without replacing co
     const changesBefore=dbRaw.prepare("SELECT * FROM contacts ORDER BY id").all();
     const flagged=await run(candidate);
     assert.deepEqual(flagged.repair.current,{email:"current@example.invalid",score:77});
+    const bookmark=flagged.repair.resume;
+    assert.match(bookmark,/^[a-f0-9]+$/);
+    const open=async token=>run({action:"resume-row",resume:token});
+    assert.equal((await open(bookmark)).state,"ready");
+    assert.equal((await open(bookmark.slice(0,-2)+(bookmark.endsWith("00")?"ff":"00"))).status,403);
+    device="other-device";assert.equal((await open(bookmark)).status,403);device="test-device";
+    const renewed=await compare(await open(bookmark));
+    const issue=await run({...renewed,resume:bookmark});
+    assert.deepEqual(issue.repair.current,flagged.repair.current);
+    assert.equal(issue.repair.resume,bookmark);
+    assert.equal((await run({...renewed,resume:bookmark,values:{...renewed.values,score:45}})).error,"conflict");
+
     assert.deepEqual(dbRaw.prepare("SELECT * FROM contacts ORDER BY id").all(),changesBefore);
     const apply={...candidate,...flagged.repair,action:"repair",confirm:true};
     assert.equal((await run({...apply,action:"repair-detail"})).status,400);
@@ -199,5 +214,9 @@ test("approved terminal restores selected fields in batches without replacing co
     dbRaw.exec("UPDATE contacts SET score=78 WHERE tenant='A' AND id=1");
     assert.equal((await run(apply)).error,"conflict");
     assert.equal(dbRaw.prepare("SELECT score FROM contacts WHERE id=1").get().score,78);
+    assert.equal((await open(bookmark)).state,"changed");
+    dbRaw.exec("UPDATE contacts SET score=77 WHERE tenant='A' AND id=1");
+    assert.equal((await run(apply)).state,"done");
+    assert.equal((await open(bookmark)).state,"done");
   } finally { dbRaw.close(); }
 });

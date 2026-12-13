@@ -26,7 +26,7 @@ export function createUnprotectionHandler<A extends Actor>(settings: Restoration
   path?: string;
   authKey: CryptoKey;
   campaign: string;
-  authorize(request: Request, input: { action: "preview" | "next" | "write" | "audit" | "recheck" | "compare" | "repair"; table: string; fields: string[] }): A | null | Promise<A | null>;
+  authorize(request: Request, input: { action: "preview" | "next" | "write" | "audit" | "recheck" | "compare" | "repair" | "resume-row"; table: string; fields: string[] }): A | null | Promise<A | null>;
   authorizeComparison?(request: Request, actor: A): boolean | Promise<boolean>;
   authorizeRepair?(request: Request, input: { actor: A; table: string; ids: Record<string,string|number>; recordId: string; fields: string[] }): boolean | Promise<boolean>;
   authorizeRepairDetail?(request: Request, input: { actor: A; table: string; ids: Record<string,string|number>; recordId: string; fields: string[] }): boolean | Promise<boolean>;

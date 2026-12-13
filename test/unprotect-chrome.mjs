@@ -39,7 +39,9 @@ const db=drizzle(async (query,params,method)=>{
   return {rows:stmt.all(...params).map(row=>Object.values(row))};
 });
 const backend=createThresholdShare(), authenticatorKey=await crypto.subtle.generateKey({name:"HMAC",hash:"SHA-256",length:256},false,["sign","verify"]);
-let origin, handler, ordersHandler, encrypted, browser, socket, created=false, before, releaseGate;
+let origin, handler, ordersHandler, encrypted, browser, socket, created=false, before, releaseGate, loseRepairResponse;
+const actions=new Map();
+let gateAt, resumedWithCheckpoint=false;
 const gated=new Set();
 const bindings=new Map();
 const jsCode=`
@@ -57,13 +59,29 @@ let pending;
 async function finish(enrollment){
   const response=await fetch("/fixture/enroll",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(enrollment)});
   if(!response.ok)throw Error("enrollment");
+  await configure();
+}
+async function configure(){
   await document.querySelector("tsuifuda-unprotect").configure({
     tables:[{endpoint:"/admin/tsuifuda-unprotect",label:"Contacts"},{endpoint:"/admin/tsuifuda-orders",label:"Orders"},
       ...${JSON.stringify(Object.keys(emptyTables).map(name=>({endpoint:"/admin/"+name,label:"Extra long table "+name})))}
-    ],language:"en",prepareUnlock:()=>client.prepareUnlock(binding),
+    ],language:"en",prepareUnlock:async()=>{
+      const unlock=await client.prepareUnlock(binding);
+      return async()=>{
+        const session=await unlock();
+        if(window.fixtureHideAfterPasskey){
+          window.fixtureHideAfterPasskey=false;
+          Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+        return session;
+      };
+    },
   });
   document.body.dataset.enrolled="yes";
+  sessionStorage.setItem("fixture-enrolled","yes");
 }
+if(sessionStorage.getItem("fixture-enrolled")==="yes") void configure();
 document.querySelector("#enroll").onclick=async()=>{
   pending=await devices.beginInitialEnrollment(binding,navigator.credentials);
   if(pending.state==="ready") await finish(pending.enrollment);
@@ -115,7 +133,14 @@ const server=createServer(async (req,res)=>{
       reply({contribution:makeThresholdContribution(backend.secret,input.enc)});return;
     }
     if((path==="/admin/tsuifuda-unprotect"||path==="/admin/tsuifuda-orders"||emptyHandlers.has(path))&&handler){
-      const {action}=await request.clone().json();
+      const body=await request.clone().json();
+      const {action}=body;
+      actions.set(action,(actions.get(action)??0)+1);
+      if(action==="recheck" && body.checkpoint) resumedWithCheckpoint=true;
+      if (gateAt?.action===action && actions.get(action)===gateAt.at) {
+        gateAt=null;
+        await new Promise(resolve=>releaseGate=resolve);
+      }
       if (gated.has(action)) {
         gated.delete(action);
         await new Promise(resolve=>releaseGate=resolve);
@@ -126,6 +151,11 @@ const server=createServer(async (req,res)=>{
         }
       }
       const output=await (emptyHandlers.get(path)??(path==="/admin/tsuifuda-orders"?ordersHandler:handler))(request);
+      if (loseRepairResponse && action==="repair" && output.ok) {
+        loseRepairResponse=false;
+        // The commit succeeded but its response cannot be decoded by the widget.
+        res.writeHead(200,{"content-type":"application/json"}).end("{");return;
+      }
       res.writeHead(output.status,Object.fromEntries(output.headers)).end(Buffer.from(await output.arrayBuffer()));
       return;
     }
@@ -185,7 +215,8 @@ try {
   const previous=await signCount();
   await js("fixtureRoot.querySelector('.controls > button:first-child').click()");
   const progressState=()=>js("(() => { const p=fixtureRoot.querySelector('progress'); return [p.value,p.max,p.parentElement.hidden]; })()");
-  await until(async()=>releaseGate&&(await progressState()).join()==="1,6,false","first write progress");
+  try { await until(async()=>releaseGate&&(await progressState()).join()==="1,6,false","first write progress"); }
+  catch(error){throw Error(error.message+"; "+await js("fixtureRoot.querySelector('[role=status]').textContent + ' / ' + document.visibilityState") + "; " + JSON.stringify(await progressState()));}
   releaseGate(); releaseGate=undefined;
   try { await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.startsWith('Write-back verified')"),"verified restoration"); }
   catch(error){throw Error(error.message+": "+await js("fixtureRoot.querySelector('[role=status]').textContent"));}
@@ -266,11 +297,31 @@ try {
     seedOrders.run(i,"old-order@example.invalid",expected.phone,expected.name,id,JSON.stringify(await encrypted(id,expected)));
   }
   await until(()=>js("!("+recheckButton+").disabled"),"ready for multi-page comparison");
+  const simulateBackground=()=>js(`(() => {
+    Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));
+  })()`);
+  const resumeButton="Array.from(fixtureRoot.querySelectorAll('button')).find(b=>!b.hidden && ['Show results with passkey','Resume with passkey'].includes(b.textContent))";
+  const waitToResume=()=>until(()=>js(`!!(${resumeButton})&&!((${resumeButton}).disabled)`),"ready to resume");
+  gateAt={action:"recheck",at:actions.get("recheck")+2};
   await js("("+recheckButton+").click()");
+  await until(()=>releaseGate,"pause after a complete comparison page");
+  await simulateBackground();
+  releaseGate();releaseGate=undefined;
+  await waitToResume();
+  const resumePageNumber=actions.get("recheck");
+  resumedWithCheckpoint=false;
+  await js(`(${resumeButton}).click()`);
   await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('6 matched / 32 differed') && !fixtureRoot.querySelector('fieldset').disabled"),"32 mismatches across tables");
+  assert.ok(actions.get("recheck")>resumePageNumber && resumedWithCheckpoint);
   assert.deepEqual(await js("Array.from(fixtureRoot.querySelectorAll('tbody tr')).slice(0,3).map(tr=>Array.from(tr.querySelectorAll('dl > dt')).map(x=>x.textContent))"),
     [["email","phone"],["email"],["name"]]);
   assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),10);
+  await js("window.fixtureOriginalNow=Date.now; Date.now=()=>window.fixtureOriginalNow()+360000");
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),10);
+  await js("Date.now=window.fixtureOriginalNow; delete window.fixtureOriginalNow");
   assert.equal(await js("getComputedStyle(fixtureRoot.querySelector('thead')).display"),"none");
   await cdp("Emulation.setDeviceMetricsOverride",{width:1000,height:900,deviceScaleFactor:1,mobile:false});
   assert.notEqual(await js("getComputedStyle(fixtureRoot.querySelector('thead')).display"),"none");
@@ -285,13 +336,21 @@ try {
   assert.match(await js(`(${picker}).textContent`),/extra_12/);
   await js(`(${search}).value='';(${search}).dispatchEvent(new Event('input'));`);
 
-  await js(`(() => {
-    Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
-    document.dispatchEvent(new Event("visibilitychange"));
-    delete document.visibilityState;
-    document.dispatchEvent(new Event("visibilitychange"));
-  })()`);
-  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),10);
+  await simulateBackground();
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),0);
+  assert.doesNotMatch(await js("sessionStorage.getItem(Object.keys(sessionStorage).find(k=>k.includes('checkpoint')))"),/old-order@example.invalid|"ids"|a@example.invalid/);
+  const rechecksBefore=actions.get("recheck"), resumeReads=actions.get("resume-row")??0;
+  assert.equal(await js("fixtureRoot.querySelector('.result-zone').hidden"),false);
+  assert.equal(await js("fixtureRoot.querySelector('.lock-panel').hidden"),false);
+  assert.equal(await js("fixtureRoot.querySelector('fieldset').hidden"),true);
+  await js(`window.fixtureHideAfterPasskey=true;(${resumeButton}).click()`);
+  await until(()=>js("fixtureRoot.querySelector('.lock-panel p').textContent.includes('Return to this tab')"),"temporary native authentication background");
+  assert.equal(actions.get("resume-row")??0,resumeReads);
+  await js("delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange'));");
+  await until(()=>js("fixtureRoot.querySelectorAll('tbody tr').length===10 && !fixtureRoot.querySelector('fieldset').disabled"),"reopened without full scan");
+  assert.equal(await js("fixtureRoot.querySelector('.lock-panel').hidden"),true);
+  assert.equal(await js("fixtureRoot.querySelector('.result-header .value-toggle').hidden"),false);
+  assert.equal(actions.get("recheck"),rechecksBefore);
   const nextPage="fixtureRoot.querySelector('nav button:last-child')";
   await js(`(${nextPage}).scrollIntoView();`);
   const pagerPosition=await js(`[window.scrollY,(${nextPage}).getBoundingClientRect().top]`);
@@ -332,19 +391,36 @@ try {
   assert.equal(raw.prepare("SELECT email FROM orders WHERE id=7").get().email,"order@example.invalid");
   assert.equal(raw.prepare("SELECT email FROM orders WHERE id=8").get().email,"old-order@example.invalid");
   assert.deepEqual(raw.prepare("SELECT * FROM contacts WHERE id NOT IN (7,27) ORDER BY id").all(),untouched);
-  assert.equal(await signCount(),previous+3);
+  assert.equal(await signCount(),previous+5);
   const bulk="fixtureRoot.querySelector('.results-bar .bulk')";
   assert.match(await js(`(${bulk}).textContent`),/29/);
   assert.equal(await js("fixtureRoot.querySelectorAll('tbody input:checked').length"),0);
   await js(`(${bulk}).click()`);
   assert.match(await js("fixtureRoot.querySelector('.confirm-box').textContent"),/29 eligible records across 2 tables/);
   assert.equal(raw.prepare("SELECT email FROM orders WHERE id=8").get().email,"old-order@example.invalid");
+  loseRepairResponse=true;
   await js(`(${confirm}).click()`);
-  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('Written back: 29 · Skipped: 0')"),"all eligible mismatches across tables");
+  await waitToResume();
+  const repairAttempts=actions.get("repair");
+  await cdp("Page.reload");
+  await until(()=>js("document.body?.dataset.enrolled==='yes'"),"tab reloaded");
+  await waitToResume();
+  await js(`(${resumeButton}).click()`);
+  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('Written back: 29 · Skipped: 0')"),"resume all remaining eligible mismatches");
+  assert.equal(actions.get("repair")-repairAttempts,28);
+  assert.equal(actions.get("recheck"),rechecksBefore);
   assert.equal(raw.prepare("SELECT email FROM orders WHERE id=8").get().email,"order@example.invalid");
   assert.equal(raw.prepare("SELECT phone FROM contacts WHERE id=27").get().phone,"newer");
-  assert.equal(await signCount(),previous+3);
-  console.log("Chrome: table and page position preserved, differences retained after tab switch, all eligible mismatches repaired with one confirmation");
+  assert.equal(await signCount(),previous+6);
+  assert.equal(await js("fixtureRoot.querySelector('fieldset').hidden"),true);
+  assert.match(await js("fixtureRoot.querySelector('[role=status]').textContent"),/1 records still need review/);
+  await js("("+recheckButton+").click()");
+  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('1 differed') && !fixtureRoot.querySelector('fieldset').disabled"),"one changed record still needs review");
+  await js(`(${bulk}).click()`);
+  await js(`(${confirm}).click()`);
+  await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('No differences remain.')"),"no differences remain");
+  assert.equal(await js("fixtureRoot.querySelector('fieldset').hidden"),true);
+  console.log("Chrome: diff values lock on background, reopen without full scan, resume after lost write response without duplicating updates");
 
 } finally {
   releaseGate?.();

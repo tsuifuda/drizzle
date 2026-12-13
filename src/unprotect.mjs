@@ -9,6 +9,7 @@ const receipt = "tsuifudaUnprotectReceipt";
 const receiptSql = "tsuifuda_unprotect_receipt";
 const maxBody = 1024 * 1024;
 const repairWindow = 5 * 60 * 1000;
+const checkpointWindow = 24 * 60 * 60 * 1000;
 const identifier = /^[a-zA-Z0-9_.-]{1,128}$/;
 const keyId = value => typeof value === "string" && identifier.test(value);
 const quote = name => '"' + name.replaceAll('"', '""') + '"';
@@ -154,6 +155,55 @@ export function createUnprotectionHandler(settings) {
     actor.subject,actor.deviceId,expires,row.marker,requested.map(field => row.plain[field]),requested.map(field => values[field])];
   const repairContext = (actor,row) => ({actor,table:name,ids:row.ids,recordId:row.id,fields:[...requested]});
   const receiptFor = (row,values) => sign([...signed("receipt-v1",row), requested.map(field => values[field])]);
+  // Domain-separated key derived from the existing server-only authentication key.
+  let checkpointKey;
+  const keyForCheckpoint=()=>checkpointKey??=(async()=>{
+    const raw=new Uint8Array(await crypto.subtle.sign("HMAC",authKey,encode(["tsuifuda-checkpoint-key-v1",name,campaign,publicKey,definition])));
+    try { return await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt","decrypt"]); }
+    finally { raw.fill(0); }
+  })();
+  const associated=(actor,kind)=>encode(["tsuifuda-checkpoint-v1",kind,name,campaign,publicKey,definition,actor.subject,actor.deviceId]);
+  async function sealCheckpoint(actor,kind,data) {
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:associated(actor,kind)},await keyForCheckpoint(),
+      encode({...data,until:Date.now()+checkpointWindow}));
+    return hex(iv)+hex(cipher);
+  }
+  async function openCheckpoint(actor,kind,token) {
+    if (typeof token!=="string" || token.length<56 || token.length>maxBody || token.length%2 || !/^[a-f0-9]+$/.test(token)) throw fail("invalid-checkpoint",400);
+    let data;
+    try {
+      const plaintext=await crypto.subtle.decrypt({name:"AES-GCM",iv:unhex(token.slice(0,24)),additionalData:associated(actor,kind)},
+        await keyForCheckpoint(),unhex(token.slice(24)));
+      data=JSON.parse(new TextDecoder().decode(plaintext));
+    } catch { throw fail("invalid-checkpoint",403); }
+    if (!Number.isSafeInteger(data?.until) || data.until<Date.now() || !validKeys(data.ids)) throw fail("invalid-checkpoint",409);
+    return data;
+  }
+  const rowSnapshot=row=>sign([...signed("checkpoint-row-v1",row),row.marker,requested.map(field=>row.plain[field])]);
+  const sourceSnapshot=row=>sign(signed("checkpoint-source-v1",row));
+  async function resumeState(actor,row,token) {
+    const checkpoint=await openCheckpoint(actor,"row",token);
+    if (stableKeys(checkpoint.ids).some((value,i)=>!Object.is(value,stableKeys(row.ids)[i])) ||
+        checkpoint.source!==await sourceSnapshot(row)) return "changed";
+    if (row.marker===checkpoint.result && checkpoint.result===await receiptFor(row,row.plain)) return "done";
+    if (checkpoint.snapshot!==await rowSnapshot(row)) return "changed";
+    return "ready";
+  }
+  async function openResumeRow(request,actor,filter,token) {
+    const checkpoint=await openCheckpoint(actor,"row",token);
+    const [row]=await db.select(readSelection).from(table).where(and(filter,keyMatch(keys,checkpoint.ids))).limit(1);
+    if (!row) return {state:"changed"};
+    await ensureRow(request,actor,row);
+    if (typeof authorizeRepair!=="function" || await authorizeRepair(request,repairContext(actor,row))!==true ||
+        (authorizeRepairDetail && await authorizeRepairDetail(request,repairContext(actor,row))!==true)) throw fail("forbidden",403);
+    const state=await resumeState(actor,row,token);
+    if (state!=="ready") return {state};
+    const expires=Date.now()+120000;
+    return {state,ids:row.ids,recordId:row.id,envelope:envelopeFor(row),publicKey,expires,
+      ticket:await sign(ticketFor(row,actor,expires,"compare"))};
+  }
+
   async function ensureRow(request, actor, row) {
     if (!validKeys(row.ids) || !await authorizeRow(request, { actor, table:name, ids:row.ids, recordId:row.id })) {
       throw fail("forbidden",403);
@@ -202,6 +252,12 @@ export function createUnprotectionHandler(settings) {
     const validTicket = await crypto.subtle.verify("HMAC",authKey,unhex(input.ticket),encode(proof));
     if (!validTicket) throw fail("conflict");
     if (comparison) {
+      if (input.resume!==undefined) {
+        const state=await resumeState(actor,row,input.resume);
+        if (state!=="ready") return {state};
+        const checkpoint=await openCheckpoint(actor,"row",input.resume);
+        if (checkpoint.result!==await receiptFor(row,input.values)) throw fail("conflict");
+      }
       const fields=requested.filter(field => !Object.is(row.plain[field],input.values[field]));
       const outcome={state:fields.length?"different":"match"};
       // An absent destination on a pending row is normal, not an overwrite to authorize.
@@ -212,6 +268,8 @@ export function createUnprotectionHandler(settings) {
           (!showDetails || await authorizeRepairDetail(request,repairContext(actor,row))===true)) {
         const expires=Date.now()+repairWindow;
         outcome.repair={ticket:await sign(repairTicketFor(row,actor,expires,input.values,showDetails)),expires,fields,
+          resume:input.resume??await sealCheckpoint(actor,"row",{ids:row.ids,source:await sourceSnapshot(row),
+            snapshot:await rowSnapshot(row),result:await receiptFor(row,input.values)}),
           ...(showDetails ? {current:Object.fromEntries(fields.map(field=>[field,row.plain[field]]))} : {})};
       }
       return outcome;
@@ -234,13 +292,13 @@ export function createUnprotectionHandler(settings) {
       if (requestUrl.origin !== origin || requestUrl.pathname !== path || request.method !== "POST" ||
           request.headers.get("origin") !== origin) throw fail("forbidden",403);
       const input = await jsonBody(request);
-      if (!["preview","next","write","audit","recheck","compare","repair"].includes(input.action)) throw fail("bad-request",400);
+      if (!["preview","next","write","audit","recheck","compare","repair","resume-row"].includes(input.action)) throw fail("bad-request",400);
       // The host verifies existing admin permissions AND the active device. Never trust a device ID from body.
       const actor = await authorize(request,{action:input.action,table:name,fields:[...requested]});
       if (!actor || !keyId(actor.subject) || !keyId(actor.deviceId)) throw fail("forbidden",403);
       // A comparison is a plaintext equality check. The host must explicitly authorize that access.
       let canCompare;
-      if (["preview","recheck","compare","repair"].includes(input.action)) {
+      if (["preview","recheck","compare","repair","resume-row"].includes(input.action)) {
         canCompare = typeof authorizeComparison === "function" && await authorizeComparison(request,actor) === true;
         if (!canCompare && input.action !== "preview") throw fail("forbidden",403);
       }
@@ -248,7 +306,9 @@ export function createUnprotectionHandler(settings) {
       if (!filter || typeof filter.getSQL !== "function") throw fail("forbidden",403);
       await prepared();
       if (["write","compare","repair"].includes(input.action)) return response(await one(request,actor,filter,input));
-      const cursor = input.cursor ?? null;
+      if (input.action==="resume-row") return response(await openResumeRow(request,actor,filter,input.resume));
+      if (input.checkpoint!==undefined && (!["recheck","next"].includes(input.action)||input.cursor!=null)) throw fail("bad-request",400);
+      const cursor = input.checkpoint===undefined ? input.cursor ?? null : (await openCheckpoint(actor,input.action,input.checkpoint)).ids;
       if (cursor !== null && !validKeys(cursor)) throw fail("bad-request",400);
       const after = cursor === null ? undefined : or(...keys.map(({key,column},index) =>
         and(...keys.slice(0,index).map(part => eq(part.column,cursor[part.key])),gt(column,cursor[key]))));
@@ -274,7 +334,8 @@ export function createUnprotectionHandler(settings) {
       const nextCursor = rows.length === limit ? rows.at(-1).ids : null;
       if (preview) return response({table:name,fields:requested,...counts,canCompare,cursor:nextCursor});
       return response({scanned:rows.length,pending:counts.pending,rows:jobs,
-        publicKey:input.action === "next" || recheck ? publicKey : undefined,cursor:nextCursor});
+        publicKey:input.action === "next" || recheck ? publicKey : undefined,cursor:nextCursor,
+        ...((input.action==="next"||recheck) ? { checkpoint:nextCursor===null?null:await sealCheckpoint(actor,input.action,{ids:nextCursor}) } : {})});
     } catch (error) {
       return error instanceof RestoreError ? response({error:error.code},error.status) : response({error:"operation-failed"},500);
     }
