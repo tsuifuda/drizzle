@@ -130,6 +130,9 @@ displayName.textContent = details.name;
 
 保護をやめる項目は[一括解除の手順](MIGRATION.ja.md#暗号化を一括解除する)を参照してください。管理者向けウィジェットは許可済み端末で認証し、平文を書き戻すところまで行います。暗号文の削除やアプリの切り替えは自動では行いません。
 
+
+導入から解除までの結合検証は、[Cloudflare移行検証サイトの手順](lab/README.ja.md)を参照してください。
+
 ## 動作確認
 
 `npm ci` のあと `npm test` と `npm run typecheck`。SDKはnpmから入るため、別のチェックアウトは不要です。`npm run check:package` は配布用のアーカイブを一時プロジェクトにインストールし、実際のSDKで暗号化・Drizzle経由の保存・復号まで確認します。

@@ -1,0 +1,11 @@
+{
+  "name": "tsuifuda-drizzle-migration-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261201.0-beta"
+  }
+}
