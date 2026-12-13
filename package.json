@@ -53,6 +53,10 @@
     "src/fields.d.mts",
     "src/envelope.mjs",
     "src/migration.mjs",
-    "src/migration.d.mts"
-  ]
+    "src/migration.d.mts",
+    "bin/tsuifuda-drizzle.mjs"
+  ],
+  "bin": {
+    "tsuifuda-drizzle": "./bin/tsuifuda-drizzle.mjs"
+  }
 }

@@ -8,6 +8,38 @@ Run this from a trusted write process with access to the existing table and its 
 2. Run one batch at a time. Persist the returned cursor for each run. On `blocked`, fix the reported problem and retry from that cursor. Do not advance past an unprocessed row. The save must compare the old revision and write the encrypted record ID and envelope together.
 3. Count rows still missing an envelope or encrypted record ID, and verify you can open the migrated records with their stored encrypted record IDs. Only then cut over reads and plan removal of the plaintext columns. The helper never deletes plaintext. Historical backups and exports need a separate retention plan.
 
+## Preview encryption or removal
+
+Add the following npm script to the integrating app.
+
+```json
+{
+  "scripts": {
+    "protection:preview": "tsuifuda-drizzle migration preview --dry-run --config ./tsuifuda-migration.mjs"
+  }
+}
+```
+
+```sh
+npm run protection:preview
+npm run protection:preview -- --json
+```
+
+```js
+// tsuifuda-migration.mjs
+import previous from "./protection-applied.mjs";
+import desired from "./protection.mjs";
+import { countMigrationRows } from "./read-only-migration-counts.mjs";
+
+export default { previous, desired, countRows: countMigrationRows };
+```
+
+`previous` is the last applied protection configuration (use an explicit empty object for an entirely unprotected baseline). `desired` is the proposed configuration. The plan lists changed tables, added or removed protection, and the estimated affected row count. It does not write, encrypt, or decrypt data and has no `--apply` option.
+
+Provide a read-only `countRows(change)` that returns `{ plainRows, encryptedRows }` using database counts, not row contents. Count only affected rows, with no overlap: use the first number for rows still in plaintext and the second for rows with ciphertext in the previous layout. For an encryption-only table, return zero encrypted rows; for full removal, return zero plaintext rows. If a table mixes old and new ciphertext layouts, use a stored layout version or migration marker to count the old rows. Never substitute zero for an unknown count. Run with a read-only database connection when possible; the trusted config module itself is executable.
+
+Removing protection or changing the layout of existing encrypted rows requires an authorized device to open them. A plan marks that requirement but does not produce plaintext. To carry out a new plaintext backfill, use the API below. The CLI does not apply changes.
+
 ## SQLite / D1 adapter example
 
 This example assumes `inquiries.id` is an immutable ASCII text key with SQLite's default BINARY collation, and `seal` is a [protected-fields writer](README.md). Keep the cursor per job. Own transaction and deployment details in the integrating app.

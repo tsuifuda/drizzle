@@ -1,3 +1,4 @@
+import { defineProtection } from "./fields.mjs";
 import { parseEnvelope } from "./envelope.mjs";
 
 const validId = id => typeof id === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(id);
@@ -45,4 +46,42 @@ export async function migrateProtectedFieldsBatch({ read, save, writer, cursor =
     cursor = id;
   }
   return result(rows.length < limit ? "done" : "more");
+}
+
+function snapshot(value) {
+  if (value && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) &&
+      Reflect.ownKeys(value).length === 0) return Object.freeze(Object.create(null));
+  return defineProtection(value);
+}
+const countIsValid = value => Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Compare two explicit snapshots. The only callback is a read-only counter;
+ * do not read field values, register ciphertext, or decrypt anything here.
+ */
+export async function planProtectedFieldsMigration({ previous, desired, countRows } = {}) {
+  if (typeof countRows !== "function") throw new TypeError("A read-only migration counter is required");
+  const before = snapshot(previous), after = snapshot(desired);
+  const tables = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  const changes = [];
+  let totalRows = 0;
+  for (const table of tables) {
+    const currentFields = [...(before[table] ?? [])].sort(), nextFields = [...(after[table] ?? [])].sort();
+    const added = nextFields.filter(field => !currentFields.includes(field));
+    const removed = currentFields.filter(field => !nextFields.includes(field));
+    if (!added.length && !removed.length) continue;
+    const kind = !currentFields.length ? "encrypt" : !nextFields.length ? "decrypt" : "reconfigure";
+    const scope = Object.freeze({ table, kind, currentFields: Object.freeze(currentFields), nextFields: Object.freeze(nextFields),
+      added: Object.freeze(added), removed: Object.freeze(removed) });
+    const { plainRows, encryptedRows } = await countRows(scope) ?? {};
+    if (!countIsValid(plainRows) || !countIsValid(encryptedRows) ||
+        (kind === "encrypt" && encryptedRows !== 0) || (kind === "decrypt" && plainRows !== 0)) {
+      throw new TypeError("Invalid migration row counts");
+    }
+    const affectedRows = plainRows + encryptedRows;
+    totalRows += affectedRows;
+    if (!Number.isSafeInteger(totalRows)) throw new RangeError("Migration count is too large");
+    changes.push({ ...scope, plainRows, encryptedRows, affectedRows, requiresAuthorizedDevice: encryptedRows > 0 });
+  }
+  return { mode: "dry-run", totalRows, changes };
 }

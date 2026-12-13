@@ -25,3 +25,21 @@ export function migrateProtectedFieldsBatch<Values extends Record<string, string
   cursor?: string | null;
   limit?: number;
 }): Promise<MigrationResult>;
+
+export type ProtectionChange = {
+  readonly table: string;
+  readonly kind: "encrypt" | "decrypt" | "reconfigure";
+  readonly currentFields: readonly string[];
+  readonly nextFields: readonly string[];
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+};
+export type ProtectionRowCounts = { plainRows: number; encryptedRows: number };
+export function planProtectedFieldsMigration(options: {
+  previous: Record<string, readonly [string, ...string[]]>;
+  desired: Record<string, readonly [string, ...string[]]>;
+  countRows(change: ProtectionChange): Promise<ProtectionRowCounts> | ProtectionRowCounts;
+}): Promise<{ mode: "dry-run"; totalRows: number; changes: Array<ProtectionChange & ProtectionRowCounts & {
+  affectedRows: number;
+  requiresAuthorizedDevice: boolean;
+}> }>;

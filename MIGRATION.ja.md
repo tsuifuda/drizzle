@@ -8,6 +8,38 @@
 2. 既存分は1バッチずつ移し、毎回返されるカーソルを保存します。`blocked` の場合は原因を解消し、返された位置から再開します。未処理の行を飛ばさないでください。保存時は読み込んだ時点の版番号と比較し、復号用IDと暗号文を同時に保存します。
 3. 暗号文または復号用IDがない行を数え、保存した復号用IDで既存データを開けることを確認します。その後に読み出しを切り替え、元の平文列を削除する工程を計画してください。このヘルパーは平文を削除しません。過去のバックアップやエクスポートの保管期間も別途確認します。
 
+## 暗号化・解除の対象をドライ実行で確認
+
+導入先のアプリの `package.json` にスクリプトを追加します。
+
+```json
+{
+  "scripts": {
+    "protection:preview": "tsuifuda-drizzle migration preview --dry-run --config ./tsuifuda-migration.mjs"
+  }
+}
+```
+
+```sh
+npm run protection:preview
+npm run protection:preview -- --json
+```
+
+```js
+// tsuifuda-migration.mjs
+import previous from "./protection-applied.mjs";
+import desired from "./protection.mjs";
+import { countMigrationRows } from "./read-only-migration-counts.mjs";
+
+export default { previous, desired, countRows: countMigrationRows };
+```
+
+`previous` は最後に適用した設定です。すべて未暗号化の状態から始める場合は、明示的に空のオブジェクトを使います。`desired` は次に使いたい設定です。対象のテーブル、追加・解除する項目、処理する件数の見込みが出ます。書き込み・暗号化・復号は行わず、`--apply` オプションもありません。
+
+`countRows(change)` には、行の中身を読まずにDBで件数だけを数える関数を渡します。`plainRows` は処理対象の平文行、`encryptedRows` は前の設定で暗号化され、処理対象になっている行です。重複させません。新規の暗号化だけなら暗号化済み行は0、保護を全解除するなら平文行は0を返します。同じテーブルに旧形式と新形式の暗号文が混在する場合は、形式の番号や移行済みの印を使って旧形式だけを数えます。不明な件数を0に置き換えないでください。設定ファイルは実行されるので、信頼できるファイルと読み取り専用のDB接続を使います。
+
+暗号化済みの行の保護を解除したり、保護する項目を組み替えたりするには、復号を許可された端末が必要です。ドライ実行では、その必要性を表示するだけで平文を出しません。既存の平文を暗号化する実際の処理は、下のAPIを使います。
+
 ## SQLite・Cloudflare D1での組み込み例
 
 `inquiries.id` は変更しないASCIIテキストのキーで、SQLiteの既定のBINARY照合順序を使う前提です。`seal` は[保護項目を書き込む関数](README.ja.md)です。カーソルはジョブごとに保存し、トランザクションとデプロイは導入先のアプリで管理します。
