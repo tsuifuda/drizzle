@@ -33,3 +33,18 @@ export function createUnprotectionHandler<A extends Actor>(settings: Restoration
   authorizeRow(request: Request, input: { actor: A; table: string; ids: Record<string,string|number>; recordId: string | null }): boolean | Promise<boolean>;
   scope(actor: A): SQL;
 }): (request: Request) => Promise<Response>;
+
+/** Trusted post-cutover job, never a public route. Without apply, the batch is read-only. */
+export function createUnprotectionCleanup(settings: RestorationSettings & {
+  db: Select & Update;
+  nextProtection: ProtectionConfig;
+  scope: SQL;
+}): {
+  runBatch(options?: {
+    cursor?: Record<string,string|number> | null;
+    limit?: number;
+    apply?: boolean;
+    confirmedCutover?: boolean;
+  }): Promise<{ scanned: number; eligible: number; removed: number; conflicts: number; legacy: number;
+    cursor: Record<string,string|number> | null }>;
+};

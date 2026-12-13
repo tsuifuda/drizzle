@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
-import { createProtectedPayloadWriter, createProtectedStore, protectedColumns } from "@tsuifuda/drizzle";
+import { createProtectedFieldsWriter, createProtectedPayloadWriter, createProtectedStore, protectedColumns } from "@tsuifuda/drizzle";
+import { defineProtection } from "@tsuifuda/drizzle/fields";
 import { openProtectedFields } from "@tsuifuda/drizzle/browser";
-import { createUnprotectionHandler, draftUnprotection } from "@tsuifuda/drizzle/unprotect";
+import { createUnprotectionCleanup, createUnprotectionHandler, draftUnprotection } from "@tsuifuda/drizzle/unprotect";
 import { combineThresholdPublicShares,createThresholdShare,makeThresholdContribution,openThresholdRecord } from "@tsuifuda/sdk/threshold";
 
 test("approved terminal restores selected fields in batches without replacing conflicting data or touching ciphertext", async () => {
@@ -266,4 +267,99 @@ test("approved terminal restores selected fields in batches without replacing co
     assert.deepEqual(await openProtectedFields(realSession,{publicKey,recordId:newRecord.recordId,envelope:JSON.parse(newRow.protected_details)},["notes"]),
       {notes:"still protected"});
   } finally { dbRaw.close(); }
+});
+
+test("partial removal keeps live writes synchronized and prunes only verified cutover fields", async () => {
+  const raw=new DatabaseSync(":memory:"), origin="https://local.example.invalid";
+  try {
+    raw.exec("CREATE TABLE contacts (id TEXT PRIMARY KEY, email TEXT, protected_record_id TEXT NOT NULL, protected_details TEXT NOT NULL, tsuifuda_unprotect_receipt TEXT)");
+    let beforeUpdate;
+    const db=drizzle(async (query,params,method)=>{
+      if (/^update /i.test(query)) beforeUpdate?.();
+      const stmt=raw.prepare(query);
+      if(method==="run"){stmt.run(...params);return {rows:[]};}
+      return {rows:stmt.all(...params).map(row=>Object.values(row))};
+    });
+    const contacts=sqliteTable("contacts",{id:text().primaryKey(),email:text(),...protectedColumns({nullable:false}),
+      tsuifudaUnprotectReceipt:text("tsuifuda_unprotect_receipt")});
+    const device=createThresholdShare(), relay=createThresholdShare();
+    const publicKey=combineThresholdPublicShares(device.publicShare,relay.publicShare);
+    const registry={configuration:async()=>({vaultId:"live",publicKey}),register:async()=>true};
+    const spec={contacts:{email:{type:"text",nullable:false},name:{type:"text",nullable:false}}};
+    const protection=defineProtection(spec,{mirrorRestoredFields:{contacts:["email"]}});
+    assert.throws(()=>defineProtection(spec,{mirrorRestoredFields:{contacts:["typo"]}}),/mirror field/);
+    assert.throws(()=>defineProtection(spec,{mirrorLegacyPlaintext:["contacts"],mirrorRestoredFields:{contacts:["email"]}}),/mirror table/);
+    const options={db,schema:{contacts},protection,registry};
+    assert.throws(()=>createProtectedStore({...options,protection:spec}),/does not match/);
+    const store=createProtectedStore(options);
+    const seal=createProtectedPayloadWriter({fields:["email","name"],registry});
+    const sealGroup=createProtectedFieldsWriter({fields:["email","name"],registry});
+    const seed=raw.prepare("INSERT INTO contacts(id,protected_record_id,protected_details) VALUES(?,?,?)");
+    for(const id of ["a","b"]) seed.run(id,id,JSON.stringify(await seal(id,{email:id+"@example.invalid",name:"Private"})));
+    seed.run("c","c",JSON.stringify(await sealGroup("c",{email:"old@example.invalid",name:"Grouped"})));
+    const row=id=>raw.prepare("SELECT * FROM contacts WHERE id=?").get(id);
+    const session={open:(key,id,envelope)=>openThresholdRecord(key,id,envelope,device.secret,makeThresholdContribution(relay.secret,envelope.enc))};
+    const open=(r,fields)=>openProtectedFields(session,{publicKey,recordId:r.protected_record_id,envelope:JSON.parse(r.protected_details)},fields);
+    const authKey=await crypto.subtle.generateKey({name:"HMAC",hash:"SHA-256",length:256},false,["sign","verify"]);
+    const settings={...options,table:"contacts",fields:["email"],origin,publicKey,authKey,campaign:"email",
+      authorize:()=>({subject:"admin",deviceId:"device"}),authorizeRow:()=>true,authorizeComparison:()=>true,
+      authorizeRepair:()=>true,scope:()=>sql`1=1`};
+    const handler=createUnprotectionHandler(settings);
+    const run=async(body)=>{
+      const result=await handler(new Request(origin+"/admin/tsuifuda-unprotect",{method:"POST",headers:{origin,
+        "content-type":"application/json"},body:JSON.stringify(body)}));
+      return {status:result.status,...await result.json()};
+    };
+    const process=async(job,action)=>run({action,ids:job.ids,ticket:job.ticket,expires:job.expires,
+      values:await openProtectedFields(session,{publicKey,...job},["email"])});
+    await store.save(contacts,{id:"d",email:"new@example.invalid",name:"New private"});
+    assert.deepEqual(await open(row("d"),["email","name"]),{email:row("d").email,name:"New private"});
+    const queued=(await run({action:"next"})).rows;
+    await store.update(contacts,"a",{email:"newer@example.invalid"});
+    assert.equal((await process(queued[0],"write")).error,"conflict");
+    assert.equal(row("a").email,"newer@example.invalid");
+    assert.deepEqual(await open(row("a"),["email"]),{email:"newer@example.invalid"});
+    for(const job of queued.slice(1)) assert.equal((await process(job,"write")).state,"done");
+    const pending=await run({action:"next"});
+    assert.equal((await process(pending.rows[0],"write")).state,"done");
+    await store.update(contacts,"a",{email:"edited-again@example.invalid"});
+    await store.save(contacts,{id:"e",email:"another@example.invalid",name:"Another private"});
+    const preview=await run({action:"preview"});
+    assert.deepEqual([preview.live,preview.pending,preview.done,preview.review],[true,1,3,1]);
+    const more=await run({action:"next"});
+    assert.deepEqual(more.rows.map(job=>job.ids.id),["e"]);
+    assert.equal((await process(more.rows[0],"write")).state,"done");
+    for(const job of (await run({action:"recheck"})).rows) {
+      const outcome=await process(job,"compare");
+      assert.equal(outcome.state,"match");
+      assert.equal(outcome.repair,undefined);
+    }
+    const nextProtection={contacts:{name:spec.contacts.name}};
+    const finalStore=createProtectedStore({...options,protection:nextProtection});
+    await finalStore.update(contacts,"a",{email:"plaintext-after-cutover@example.invalid"});
+    assert.equal(row("a").email,"plaintext-after-cutover@example.invalid");
+    const preservedName=JSON.parse(row("a").protected_details).fields.name;
+    const cleanup=createUnprotectionCleanup({...settings,nextProtection,scope:sql`1=1`});
+    assert.throws(()=>createUnprotectionCleanup({...settings,nextProtection:spec,scope:sql`1=1`}),/final configuration/);
+    const original=row("a").protected_details, grouped=row("c").protected_details;
+    assert.deepEqual(await cleanup.runBatch(),{scanned:5,eligible:4,removed:0,conflicts:0,legacy:1,cursor:null});
+    assert.equal(row("a").protected_details,original);
+    await assert.rejects(cleanup.runBatch({apply:true}),/cutover is not confirmed/);
+    beforeUpdate=()=>{
+      beforeUpdate=undefined;
+      const payload=JSON.parse(original);
+      payload.fields.email=null;
+      raw.prepare("UPDATE contacts SET protected_details=? WHERE id='a'").run(JSON.stringify(payload));
+    };
+    const first=await cleanup.runBatch({apply:true,confirmedCutover:true,limit:2});
+    assert.deepEqual([first.removed,first.conflicts,first.cursor.id],[1,1,"b"]);
+    const rest=await cleanup.runBatch({apply:true,confirmedCutover:true,cursor:first.cursor});
+    assert.deepEqual([rest.removed,rest.legacy],[2,1]);
+    assert.equal((await cleanup.runBatch({apply:true,confirmedCutover:true})).removed,1);
+    assert.equal(row("c").protected_details,grouped);
+    assert.deepEqual(JSON.parse(row("a").protected_details).fields,{name:preservedName});
+    assert.deepEqual(await open(row("a"),["name"]),{name:"Private"});
+    assert.equal(row("a").email,"plaintext-after-cutover@example.invalid");
+    assert.equal((await cleanup.runBatch()).eligible,0);
+  } finally { raw.close(); }
 });

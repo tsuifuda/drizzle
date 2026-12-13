@@ -334,7 +334,7 @@ export function registerUnprotectWidget() {
       const bulkTargets=()=>candidates.filter(row=>row.different);
       const confirmTargets=()=>confirmMode==="all"?bulkTargets():[...selected];
       const update = () => {
-        const canWrite=!!preview?.pending && !preview.review;
+        const canWrite=preview?.canWrite===true;
         const busy=starting || running || preparing;
         savePanel.hidden=!preview;
         saveReason.hidden=canWrite;
@@ -414,15 +414,16 @@ export function registerUnprotectWidget() {
               for (const key of Object.keys(local)) local[key]+=result[key];
               cursor=result.cursor;
             } while (cursor!==null);
-            snapshots.push({table:result.table,fields:result.fields,partial:result.partial===true,canCompare:result.canCompare,...target,...local,
+            snapshots.push({table:result.table,fields:result.fields,partial:result.partial===true,live:result.live===true,canCompare:result.canCompare,...target,...local,
               total:local.pending+local.done+local.review});
             for (const key of Object.keys(local)) counts[key]+=local[key];
           }
           const total=counts.pending+counts.done+counts.review, canCompare=snapshots.some(item=>item.canCompare && item.total);
-          const nextPreview={...snapshots[0],...counts,total,canCompare,snapshots,
+          const canWrite=counts.pending>0 && snapshots.every(item=>!item.review || item.live);
+          const nextPreview={...snapshots[0],...counts,total,canCompare,canWrite,snapshots,
             comparableTotal:snapshots.filter(item=>item.canCompare).reduce((n,item)=>n+item.total,0)};
           // Prepare before the click so the SDK can start WebAuthn with a user gesture.
-          if ((counts.pending && !counts.review) || canCompare || locked) {
+          if (canWrite || canCompare || locked) {
             const operation=await prepareUnlock();
             if (version!==generation) return false;
             if (typeof operation!=="function") throw new Error();
@@ -661,13 +662,21 @@ export function registerUnprotectWidget() {
           const input={action:comparison?"recheck":"next"};
           if (job.cursor) input.checkpoint=job.cursor;
           const page=await api(input,signal,target.url);
-          let count=0, matched=0, different=0;
+          let count=0, matched=0, different=0, changed=0;
           const batch=[];
           for (const row of page.rows) {
             signal.throwIfAborted();
             const values=await openProtectedFields(session,{publicKey:page.publicKey,...row},target.fields);
             signal.throwIfAborted();
-            const outcome=await api({action:comparison?"compare":"write",ids:row.ids,ticket:row.ticket,expires:row.expires,values},signal,target.url);
+            let outcome;
+            try {
+              outcome=await api({action:comparison?"compare":"write",ids:row.ids,ticket:row.ticket,expires:row.expires,values},signal,target.url);
+            } catch (error) {
+              if (!target.live || !["conflict","already-processed"].includes(error.uiCode)) throw error;
+              if (comparison) changed++;
+              showProgress(stage,job.checked+(++count),expected);
+              continue;
+            }
             if (comparison) {
               if (outcome.state==="match") matched++;
               else if (outcome.state==="different") different++;
@@ -679,6 +688,7 @@ export function registerUnprotectWidget() {
           signal.throwIfAborted();
           if (comparison) {
             saved.result.matched+=matched;
+            saved.attention+=changed;
             groupFor(saved.result.groups,target.url).different+=different;
             for (const row of batch) {
               saved.result.marks.push(markFor(row));

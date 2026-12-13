@@ -455,6 +455,7 @@ try {
   assert.equal(await signCount(),previous+6);
   assert.equal(await js("fixtureRoot.querySelector('fieldset').hidden"),true);
   assert.match(await js("fixtureRoot.querySelector('[role=status]').textContent"),/1 records still need review/);
+  await until(()=>js("!("+recheckButton+").disabled"),"ready to compare after resumed repair");
   await js("("+recheckButton+").click()");
   await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('1 differed') && !fixtureRoot.querySelector('fieldset').disabled"),"one changed record still needs review");
   await js(`(${bulk}).click()`);

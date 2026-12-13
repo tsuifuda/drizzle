@@ -1,6 +1,6 @@
 import { and, eq, getTableColumns, getTableName, gt, is, isNull, or, sql } from "drizzle-orm";
 import { SQLiteTable } from "drizzle-orm/sqlite-core";
-import { defineProtectedFields, defineProtection, valueMatchesField } from "./fields.mjs";
+import { defineProtectedFields, defineProtection, legacyPlaintextTables, mirroredRestorationFields, valueMatchesField } from "./fields.mjs";
 import { fieldFormat, parseProtectedPayload } from "./envelope.mjs";
 import { columnType, compatibleProtectedStorage, inspectPhysicalTable, invalidColumnValue,
   keyMatch, physicalProtectedStorageMatches, rowKeys, sameColumnValue, validKeyValue } from "./sqlite-schema.mjs";
@@ -150,6 +150,8 @@ export function createUnprotectionHandler(settings) {
     plain: destinations, invalid: sql`case when ${rawInvalid} then 1 else 0 end` };
   const definition = requested.map(field => [field, spec[field].type, spec[field].nullable]);
   const partial = requested.length < Object.keys(spec).length;
+  const mirrors = mirroredRestorationFields(settings.protection,name);
+  const live = requested.every(field=>mirrors.includes(field));
   let receiptSlot;
   const slot = () => receiptSlot ??= crypto.subtle.digest("SHA-256", encode(requested)).then(hex);
   const getReceipt = async row => {
@@ -290,7 +292,7 @@ export function createUnprotectionHandler(settings) {
       // An absent destination on a pending row is normal, not an overwrite to authorize.
       const needsRepair=await getReceipt(row)!==undefined ? fields.length>0 || await currentStatus(row)==="review" :
         fields.some(field => row.plain[field]!==null);
-      if (needsRepair && typeof authorizeRepair==="function" &&
+      if (needsRepair && (!live || fields.length>0) && typeof authorizeRepair==="function" &&
           await authorizeRepair(request,repairContext(actor,row))===true &&
           (!showDetails || await authorizeRepairDetail(request,repairContext(actor,row))===true)) {
         const expires=Date.now()+repairWindow;
@@ -355,16 +357,16 @@ export function createUnprotectionHandler(settings) {
           const status = await currentStatus(row);
           counts[status]++;
           if (preview) continue;
-          if (status === "review") throw fail("conflict");
-          if (status === "done" || input.action === "audit") continue;
+          if (status === "review" && !live) throw fail("conflict");
+          if (status !== "pending" || input.action === "audit") continue;
         }
         const expires = Date.now()+120000;
         jobs.push({ids:row.ids,recordId:row.id,envelope,expires,
           ticket:await sign(ticketFor(row,actor,expires,recheck ? "compare" : "write"))});
       }
       const nextCursor = rows.length === limit ? rows.at(-1).ids : null;
-      if (preview) return response({table:name,fields:requested,...(partial?{partial:true}:{}),...counts,canCompare,cursor:nextCursor});
-      return response({scanned:rows.length,pending:counts.pending,rows:jobs,
+      if (preview) return response({table:name,fields:requested,...(partial?{partial:true}:{}),...(live?{live:true}:{}),...counts,canCompare,cursor:nextCursor});
+      return response({scanned:rows.length,pending:counts.pending+(live && input.action==="audit"?counts.review:0),rows:jobs,
         publicKey:input.action === "next" || recheck ? publicKey : undefined,cursor:nextCursor,
         ...((input.action==="next"||recheck) ? { checkpoint:nextCursor===null?null:await sealCheckpoint(actor,input.action,{ids:nextCursor}) } : {})});
     } catch (error) {
@@ -372,3 +374,70 @@ export function createUnprotectionHandler(settings) {
     }
   };
 }
+
+/** Trusted deployment job only: after verification and the application cutover, drop retired field envelopes. */
+export function createUnprotectionCleanup(settings) {
+  const {db, nextProtection, scope} = settings;
+  const selected = selection(settings);
+  const {name, table, columns, keys, spec, requested} = selected;
+  const next = defineProtection(nextProtection)[name];
+  const keep = Object.keys(spec).filter(field=>!requested.includes(field));
+  if (!keep.length || !next || Object.keys(next).length!==keep.length ||
+      keep.some(field=>next[field]?.type!==spec[field].type || next[field]?.nullable!==spec[field].nullable) ||
+      mirroredRestorationFields(nextProtection,name).length || legacyPlaintextTables(nextProtection).includes(name) ||
+      typeof db?.select!=="function" || !scope || typeof scope.getSQL!=="function") {
+    throw new TypeError("Cleanup requires the final configuration with only the remaining protected fields");
+  }
+  const idColumn=columns.protectedRecordId, bodyColumn=columns.protectedDetails;
+  const targetColumns=requested.map(field=>columns[field]);
+  if (targetColumns.some(col=>!columnType(col))) throw new TypeError("Missing restored plaintext column");
+  const ids=Object.fromEntries(keys.map(({key,column})=>[key,column]));
+  return Object.freeze({
+    async runBatch({cursor=null,limit=50,apply=false,confirmedCutover=false}={}) {
+      if (!Number.isSafeInteger(limit) || limit<1 || limit>100 || typeof apply!=="boolean" ||
+          (apply && (confirmedCutover!==true || typeof db.update!=="function")) ||
+          (cursor!==null && (typeof cursor!=="object" || Object.keys(cursor).length!==keys.length ||
+            keys.some(({key,column})=>!Object.hasOwn(cursor,key) || !validKeyValue(column,cursor[key]))))) {
+        throw new TypeError("Invalid cleanup options or cutover is not confirmed");
+      }
+      // Validate actual columns without exposing the restored values to the job result.
+      const draft=await draftUnprotection(settings);
+      if (draft.existing.length!==requested.length) throw fail("schema-mismatch");
+      const after=cursor===null?undefined:or(...keys.map(({key,column},index)=>
+        and(...keys.slice(0,index).map(part=>eq(part.column,cursor[part.key])),gt(column,cursor[key]))));
+      const invalidPlain=or(...targetColumns.map((col,i)=>or(invalidColumnValue(col),
+        spec[requested[i]].nullable?undefined:isNull(col))));
+      const rows=await db.select({ids,id:idColumn,raw:rawExpression(bodyColumn),
+        invalid:sql`case when ${invalidPlain} then 1 else 0 end`}).from(table).where(and(scope,after))
+        .orderBy(...keys.map(part=>part.column)).limit(limit);
+      const result={scanned:rows.length,eligible:0,removed:0,conflicts:0,legacy:0,cursor:rows.length===limit?rows.at(-1).ids:null};
+      const jobs=[];
+      for (const row of rows) {
+        if (!keyId(row.id) || typeof row.raw!=="string" || row.invalid ||
+            keys.some(({key,column})=>!validKeyValue(column,row.ids[key]))) throw fail("invalid-row");
+        let payload;
+        try { payload=parseProtectedPayload(JSON.parse(row.raw)); } catch { throw fail("invalid-row"); }
+        // A grouped envelope does not tell us which fields it contains without opening it.
+        if (payload.format!==fieldFormat || payload.legacy) {result.legacy++;continue;}
+        if (keep.some(field=>!Object.hasOwn(payload.fields,field))) throw fail("invalid-row");
+        if (!requested.some(field=>Object.hasOwn(payload.fields,field))) continue;
+        const fields=Object.fromEntries(Object.entries(payload.fields).filter(([field])=>!requested.includes(field)));
+        jobs.push({row,payload:{format:fieldFormat,fields}});
+      }
+      result.eligible=jobs.length;
+      if (!apply) return result;
+      for (const {row,payload} of jobs) {
+        const match=and(scope,keyMatch(keys,row.ids));
+        const onlyOne=sql`(${db.select({n:sql`count(*)`}).from(table).where(match)}) = 1`;
+        const changed=await db.update(table).set({protectedDetails:payload})
+          .where(and(match,onlyOne,sameBytes(idColumn,row.id),sameBytes(bodyColumn,row.raw),sql`not (${invalidPlain})`))
+          .returning({id:idColumn});
+        if (changed.length===1) result.removed++;
+        else result.conflicts++;
+      }
+      return result;
+    },
+  });
+}
+
+const rawExpression=column=>sql`${column}`;

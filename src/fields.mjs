@@ -10,15 +10,16 @@ export function defineProtectedFields(...names) {
   return Object.freeze([...names]);
 }
 
-const transitionTables = new WeakMap();
+const transitionTables = new WeakMap(), restorationFields = new WeakMap();
 export const legacyPlaintextTables = config => transitionTables.get(config) ?? [];
+export const mirroredRestorationFields = (config, table) => restorationFields.get(config)?.[table] ?? [];
 
 const plainObject = value => value && typeof value === "object" &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 export const valueMatchesField = (field, value) => value === null ? field.nullable :
   protectedValueType(value) === (field.type === "text" ? "string" : field.type);
 /** A browser-safe map from actual SQL table names to typed protected fields. */
-export function defineProtection(tables, { mirrorLegacyPlaintext = [] } = {}) {
+export function defineProtection(tables, { mirrorLegacyPlaintext = [], mirrorRestoredFields = {} } = {}) {
   if (!tables || Object.getPrototypeOf(tables) !== Object.prototype &&
       Object.getPrototypeOf(tables) !== null || Reflect.ownKeys(tables).length === 0) {
     throw new TypeError("Invalid protection configuration");
@@ -48,6 +49,17 @@ export function defineProtection(tables, { mirrorLegacyPlaintext = [] } = {}) {
       mirrorLegacyPlaintext.some(name => typeof name !== "string" || !Object.hasOwn(config, name))) {
     throw new TypeError("Invalid legacy plaintext migration table");
   }
+  if (!plainObject(mirrorRestoredFields)) throw new TypeError("Invalid restoration mirror configuration");
+  const restoration = Object.create(null);
+  for (const table of Reflect.ownKeys(mirrorRestoredFields)) {
+    const fields = mirrorRestoredFields[table];
+    if (typeof table !== "string" || !Object.hasOwn(config,table) || mirrorLegacyPlaintext.includes(table) ||
+        !Array.isArray(fields)) throw new TypeError("Invalid restoration mirror table");
+    const names = defineProtectedFields(...fields);
+    if (names.some(name => !Object.hasOwn(config[table],name))) throw new TypeError("Unknown restoration mirror field");
+    restoration[table] = names;
+  }
+  restorationFields.set(config,Object.freeze(restoration));
   transitionTables.set(config, Object.freeze([...mirrorLegacyPlaintext]));
   return Object.freeze(config);
 }

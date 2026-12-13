@@ -1,11 +1,11 @@
 import { sealThresholdRecord as sdkSealThresholdRecord } from "@tsuifuda/sdk/threshold";
 import { and, getTableColumns, getTableName, is, isNull, or, sql } from "drizzle-orm";
 import { customType, SQLiteTable, text } from "drizzle-orm/sqlite-core";
-import { defineProtectedFields, defineProtection, legacyPlaintextTables, valueMatchesField } from "./fields.mjs";
+import { defineProtectedFields, defineProtection, legacyPlaintextTables, mirroredRestorationFields, valueMatchesField } from "./fields.mjs";
 
 import { fieldFormat, parseEnvelope, parseProtectedPayload, protectedValueType } from "./envelope.mjs";
 
-import { compatibleProtectedStorage, invalidColumnValue, keyMatch, protectedSourceMismatches, rowKeys, sameColumnValue, validKeyValue } from "./sqlite-schema.mjs";
+import { columnType, compatibleProtectedStorage, invalidColumnValue, keyMatch, protectedSourceMismatches, rowKeys, sameColumnValue, validKeyValue } from "./sqlite-schema.mjs";
 
 /** SQLite/D1 column for the opaque SDK envelope. This never decrypts on read. */
 const encodeEnvelope = value => JSON.stringify(parseEnvelope(value));
@@ -115,7 +115,7 @@ function splitValues(entry, values, updating = false) {
         throw new TypeError("Unsupported protected value or column type: " + key);
       }
       protectedValues[key] = descriptor.value;
-      if (mirror) plain[key] = descriptor.value;
+      if (mirror.has(key)) plain[key] = descriptor.value;
     } else if (Object.hasOwn(columns, key)) plain[key] = descriptor.value;
     else throw new TypeError("Unknown field for protected write");
   }
@@ -124,7 +124,7 @@ function splitValues(entry, values, updating = false) {
     if (Object.hasOwn(protectedValues, key)) continue;
     if (!Object.hasOwn(fields[key], "default")) throw new TypeError("Protected fields must match the configured names: " + key);
     protectedValues[key] = fields[key].default;
-    if (mirror) plain[key] = fields[key].default;
+    if (mirror.has(key)) plain[key] = fields[key].default;
   }
   for (const [key, column] of Object.entries(columns)) {
     if (!storage.includes(key) && column.notNull &&
@@ -145,22 +145,30 @@ export function createProtectedStore({ db, schema, protection, registry } = {}) 
   const entries = new Map(), claimed = new Set();
   for (const table of new Set(Object.values(schema))) {
     if (!is(table, SQLiteTable)) continue;
-    const name = getTableName(table), columns = getTableColumns(table), fields = config[name], mirror = mirrors.has(name);
+    const name = getTableName(table), columns = getTableColumns(table), fields = config[name], legacy = mirrors.has(name);
     if (!fields) {
       if (storage.some(key => Object.hasOwn(columns, key))) throw new Error("Protected table is missing from the configuration");
       continue;
     }
     const names = Object.keys(fields);
+    const restored = mirroredRestorationFields(protection,name);
+    const mirror = new Set(legacy?names:restored);
     const keys = rowKeys(table, columns);
     const hasPlainConflict = field => Object.entries(columns).some(([property, column]) =>
       property.toLowerCase() === field.toLowerCase() || column.name.toLowerCase() === field.toLowerCase());
     if (claimed.has(name) || !compatibleProtectedStorage(columns) ||
         names.some(field => storage.includes(field) || keys.some(part => part.key === field) ||
-          (!mirror && hasPlainConflict(field))) || (mirror && protectedSourceMismatches(names, fields, columns).length)) {
+          (!mirror.has(field) && hasPlainConflict(field))) || (legacy && protectedSourceMismatches(names, fields, columns).length) ||
+        restored.some(field => {
+          const col = columns[field];
+          return !col || (fields[field].type === "text" ? "string" : fields[field].type) !== columnType(col) ||
+            (fields[field].nullable && col.notNull) ||
+            Object.values(columns).filter(other => other.name.toLowerCase()===col.name.toLowerCase()).length !== 1;
+        })) {
       throw new Error("Protected table schema does not match its configuration");
     }
     claimed.add(name);
-    entries.set(table, { columns, names, fields, mirror, keys, writer: createWriter({ fields: names, registry }, true) });
+    entries.set(table, { columns, names, fields, mirror, legacy, keys, writer: createWriter({ fields: names, registry }, true) });
   }
   if (claimed.size !== Object.keys(config).length) throw new Error("Configured protected table was not found in the schema");
 
@@ -180,7 +188,7 @@ export function createProtectedStore({ db, schema, protection, registry } = {}) 
     },
 
     async update(table, id, values) {
-      const entry = entryFor(table), { keys, columns, names, fields, mirror, writer } = entry;
+      const entry = entryFor(table), { keys, columns, names, fields, mirror, legacy:fromPlaintext, writer } = entry;
       const ids = keys.length === 1 && ["string", "number", "bigint"].includes(typeof id) ?
         { [keys[0].key]: id } : id;
       if (typeof db.update !== "function" || typeof db.select !== "function" || !keys.length ||
@@ -199,9 +207,10 @@ export function createProtectedStore({ db, schema, protection, registry } = {}) 
         return updated ? { status: "updated" } : { status: "not-found" };
       }
       const selected = { protectedRecordId: columns.protectedRecordId, raw: sql`${columns.protectedDetails}` };
-      if (mirror) {
-        selected.legacy = Object.fromEntries(names.map(name => [name, columns[name]]));
-        selected.invalidLegacy = sql`case when ${or(...names.map(name => invalidColumnValue(columns[name])))} then 1 else 0 end`;
+      const guardPlain = fromPlaintext ? names : Object.keys(protectedValues).filter(name => mirror.has(name));
+      if (guardPlain.length) {
+        selected.legacy = Object.fromEntries(guardPlain.map(name => [name, columns[name]]));
+        selected.invalidLegacy = sql`case when ${or(...guardPlain.map(name => invalidColumnValue(columns[name])))} then 1 else 0 end`;
       }
       const [current] = await db.select(selected).from(table).where(match).limit(1);
       if (!current) return { status: "not-found" };
@@ -210,7 +219,8 @@ export function createProtectedStore({ db, schema, protection, registry } = {}) 
         throw new Error("Incomplete protected record");
       }
       const previous = current.raw === null ? null : parseProtectedPayload(JSON.parse(current.raw));
-      if (!previous && mirror) {
+      if (!previous && mirror.size && !fromPlaintext) throw new Error("Backfill the protected row before editing it");
+      if (!previous && fromPlaintext) {
         for (const name of names) if (!Object.hasOwn(protectedValues, name)) {
           if (!valueMatchesField(fields[name], current.legacy[name])) throw new TypeError("Unsupported existing protected value: " + name);
           protectedValues[name] = current.legacy[name];
@@ -227,7 +237,7 @@ export function createProtectedStore({ db, schema, protection, registry } = {}) 
       const [updated] = await db.update(table)
         .set({ ...plain, protectedRecordId: recordId, protectedDetails: envelope })
         .where(and(target, sameColumnValue(columns.protectedRecordId, current.protectedRecordId), samePayload,
-          ...(mirror ? names.map(name => sameColumnValue(columns[name], current.legacy[name])) : [])))
+          ...guardPlain.map(name => sameColumnValue(columns[name], current.legacy[name]))))
         .returning({ key: keys[0].column });
       return updated ? { status: "updated", recordId } : { status: "conflict" };
     },

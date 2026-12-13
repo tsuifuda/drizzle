@@ -36,6 +36,9 @@ transitionalStore.save(transitionSchema.inquiries, { id: "x", status: "new", nam
 transitionalStore.update(transitionSchema.inquiries, "x", { contact: "updated@example.invalid" });
 // @ts-expect-error An unknown table cannot enable plaintext mirroring.
 defineProtection({ inquiries: { name:{type:"text",nullable:false} } }, { mirrorLegacyPlaintext: ["other"] });
+defineProtection(protection, { mirrorRestoredFields: { inquiries: ["contact"] } });
+// @ts-expect-error The private mirror applies only to fields configured on that table.
+defineProtection(protection, { mirrorRestoredFields: { inquiries: ["typo"] } });
 // @ts-expect-error Compatibility is a one-time draft; arrays are not a runtime configuration.
 defineProtection({ inquiries: ["name"] });
 // @ts-expect-error Integer defaults must be numbers.
