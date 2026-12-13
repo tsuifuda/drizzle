@@ -4,7 +4,46 @@
 
 Drizzle ORM (SQLite / Cloudflare D1) と Tsuifuda Passkey Vault をつなぐ開発中のアダプターです。問い合わせ管理なら、受付日と対応状況は普通の列に残し、氏名・連絡先を1つの暗号化列に保存します。SELECT やフィルターでは自動復号しません。保護する項目名の定義は、ブラウザでもそのまま使えます。
 
-## 導入側で書くコード
+## 暗号化する項目を一つの設定にまとめる
+
+実際のテーブル名と暗号化する項目を一つのファイルにまとめます。対象テーブルに加える暗号化用の列は共通で、暗号化しない列の検索は今までどおりDrizzleで書けます。
+
+```ts
+// protection.ts
+import { defineProtection } from "@tsuifuda/drizzle/fields";
+
+export const protection = defineProtection({
+  inquiries: ["name", "contact"],
+});
+```
+
+```ts
+// schema.ts
+import { protectedColumns } from "@tsuifuda/drizzle";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const inquiries = sqliteTable("inquiries", {
+  id: text().primaryKey(),
+  status: text().notNull(),
+  ...protectedColumns(),
+});
+```
+
+```ts
+// サーバー側
+import { createProtectedStore } from "@tsuifuda/drizzle";
+import { protection } from "./protection.js";
+import * as schema from "./schema.js";
+
+const store = createProtectedStore({ db, schema, protection, registry: env.THRESHOLD_REGISTRY });
+await store.save(schema.inquiries, {
+  id: crypto.randomUUID(), status: "new", name: "Example Person", contact: "example@example.invalid",
+});
+```
+
+設定にないテーブル、項目の書き忘れやタイプミス、指定した項目を平文で保存するスキーマはエラーになります。保護対象の新規保存には `store.save` を使います。通常のDrizzle操作は書き換えません。ブラウザでも同じ設定から `protection.inquiries` を使えます。項目の設定を変えても過去の暗号文は変わらないため、既存行の読み出しを切り替える前に移行を計画します。
+
+## Relayの接続と低レベルAPI
 
 パッケージは開発中で、npmには未公開です。書き込み側には Drizzle ORM と対応する Tsuifuda SDK が必要です。
 
@@ -56,6 +95,6 @@ await db.insert(inquiries).values({
 
 ## 動作確認
 
-`npm ci` のあと `npm test`。SDKはnpmから入るため、別のチェックアウトは不要です。`npm run check:package` は配布用のアーカイブを一時プロジェクトにインストールし、実際のSDKで暗号化・Drizzle経由の保存・復号まで確認します。
+`npm ci` のあと `npm test` と `npm run typecheck`。SDKはnpmから入るため、別のチェックアウトは不要です。`npm run check:package` は配布用のアーカイブを一時プロジェクトにインストールし、実際のSDKで暗号化・Drizzle経由の保存・復号まで確認します。
 
 本物のSDKとD1を組み合わせた導入例は [紙日和の問い合わせ管理デモ](https://github.com/tsuifuda/demo) に移しました。デモアプリはパッケージの配布物に含まれません。

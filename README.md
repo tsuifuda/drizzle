@@ -4,7 +4,46 @@
 
 Encrypt selected fields in a Drizzle ORM application with Tsuifuda Passkey Vault. In a support inbox, for example, staff can still filter by date or status while names and contact details are stored in an encrypted column. The adapter supports SQLite and Cloudflare D1. It does not decrypt fields automatically when you query the database.
 
-## Integrate it into your app
+## Configure protected fields once
+
+Keep the SQL table name and the fields to encrypt in one file. Each protected table uses the same two storage columns, and ordinary Drizzle queries still work for unprotected columns.
+
+```ts
+// protection.ts
+import { defineProtection } from "@tsuifuda/drizzle/fields";
+
+export const protection = defineProtection({
+  inquiries: ["name", "contact"],
+});
+```
+
+```ts
+// schema.ts
+import { protectedColumns } from "@tsuifuda/drizzle";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const inquiries = sqliteTable("inquiries", {
+  id: text().primaryKey(),
+  status: text().notNull(),
+  ...protectedColumns(),
+});
+```
+
+```ts
+// Server
+import { createProtectedStore } from "@tsuifuda/drizzle";
+import { protection } from "./protection.js";
+import * as schema from "./schema.js";
+
+const store = createProtectedStore({ db, schema, protection, registry: env.THRESHOLD_REGISTRY });
+await store.save(schema.inquiries, {
+  id: crypto.randomUUID(), status: "new", name: "Example Person", contact: "example@example.invalid",
+});
+```
+
+The store rejects an unconfigured table, a missing or misspelled field, and a schema that would save a configured field in plaintext. Use `store.save` for protected inserts; the adapter does not modify ordinary Drizzle calls. The browser can read the same field list as `protection.inquiries`. Changing the field list does not rewrite existing ciphertext: plan a migration before switching the read code for those rows.
+
+## Wire up Relay or use the lower-level API
 
 The adapter is in development and is not available on npm yet. Your write server needs Drizzle ORM and a compatible Tsuifuda SDK.
 
@@ -58,6 +97,6 @@ The [backfill helper](MIGRATION.md) encrypts existing rows in batches and lets y
 
 ## Test it locally
 
-Run `npm ci`, then `npm test`. The tests use the SDK from npm, so a separate SDK checkout is not required. `npm run check:package` installs the packaged adapter into a temporary project and verifies encryption, database storage through Drizzle, and decryption using the published SDK.
+Run `npm ci`, then `npm test` and `npm run typecheck`. The tests use the SDK from npm, so a separate SDK checkout is not required. `npm run check:package` installs the packaged adapter into a temporary project and verifies encryption, database storage through Drizzle, and decryption using the published SDK.
 
 The [Kamibiyori support desk demo](https://github.com/tsuifuda/demo) shows the SDK and D1 working together. It is not included in the package and is not a production Relay deployment example.

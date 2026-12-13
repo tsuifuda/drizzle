@@ -7,3 +7,20 @@ export function defineProtectedFields(...names) {
   }
   return Object.freeze([...names]);
 }
+
+/** A browser-safe map from actual SQL table names to protected field lists. */
+export function defineProtection(tables) {
+  if (!tables || Object.getPrototypeOf(tables) !== Object.prototype &&
+      Object.getPrototypeOf(tables) !== null || Reflect.ownKeys(tables).length === 0) {
+    throw new TypeError("Invalid protection configuration");
+  }
+  const config = Object.create(null);
+  for (const table of Reflect.ownKeys(tables)) {
+    if (typeof table !== "string" || !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(table) ||
+        ["__proto__", "constructor", "prototype"].includes(table) || !Array.isArray(tables[table])) {
+      throw new TypeError("Invalid table in protection configuration");
+    }
+    config[table] = defineProtectedFields(...tables[table]);
+  }
+  return Object.freeze(config);
+}
