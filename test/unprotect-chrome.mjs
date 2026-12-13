@@ -209,7 +209,14 @@ try {
     await until(()=>js("document.body?.dataset.enrolled"),"passkey finish");
   }
   assert.equal(await js("fixtureRoot.querySelector('.controls > button:first-child').disabled"),true);
-  await js("fixtureRoot.querySelector('input').click()");
+  assert.match(await js("fixtureRoot.querySelector('.save-option').textContent"),/Save decrypted values.*Changes the database.*does not add columns/);
+  assert.match(await js("fixtureRoot.querySelector('.comparison').textContent"),/Compare with database values.*Does not change the database/);
+  assert.equal(await js("getComputedStyle(fixtureRoot.querySelector('.ios-check')).borderRadius"),"50%");
+  assert.equal(await js("getComputedStyle(fixtureRoot.querySelector('.ios-check'),'::after').visibility"),"hidden");
+  await js("fixtureRoot.querySelector('.check-label .ios-check').click()");
+  assert.equal(await js("getComputedStyle(fixtureRoot.querySelector('.ios-check')).backgroundColor"),"rgb(0, 122, 255)");
+  assert.equal(await js("getComputedStyle(fixtureRoot.querySelector('.ios-check'),'::after').visibility"),"visible");
+  assert.equal(await js("fixtureRoot.querySelector('.check-label').getBoundingClientRect().height>=44"),true);
   assert.equal(await js("fixtureRoot.querySelector('.controls > button:first-child').disabled"),false);
   const signCount=async()=>(await cdp("WebAuthn.getCredentials",{authenticatorId})).credentials[0].signCount;
   const previous=await signCount();
@@ -217,6 +224,7 @@ try {
   const progressState=()=>js("(() => { const p=fixtureRoot.querySelector('progress'); return [p.value,p.max,p.parentElement.hidden]; })()");
   try { await until(async()=>releaseGate&&(await progressState()).join()==="1,6,false","first write progress"); }
   catch(error){throw Error(error.message+"; "+await js("fixtureRoot.querySelector('[role=status]').textContent + ' / ' + document.visibilityState") + "; " + JSON.stringify(await progressState()));}
+  assert.equal(await js("fixtureRoot.querySelector('.result-header h3').textContent"),"Saving decrypted values");
   releaseGate(); releaseGate=undefined;
   try { await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.startsWith('Write-back verified')"),"verified restoration"); }
   catch(error){throw Error(error.message+": "+await js("fixtureRoot.querySelector('[role=status]').textContent"));}
@@ -227,6 +235,7 @@ try {
   const recheckButton="Array.from(fixtureRoot.querySelectorAll('button')).find(button=>button.textContent==='Decrypt and compare')";
   await until(()=>js("fixtureRoot.querySelector('.controls > button:first-child').hidden && !("+recheckButton+").disabled"),"no writes remaining");
   assert.match(await js("fixtureRoot.textContent"),/0 pending \/ 6 written back \/ 0 need review/);
+  assert.match(await js("fixtureRoot.querySelector('.save-option').textContent"),/No records are waiting to be saved/);
   assert.equal(await signCount(),previous+1);
   assert.deepEqual(await progressState(),[6,6,false]);
   const refresh="fixtureRoot.querySelector('[aria-label=\"Refresh counts\"]')";
@@ -258,8 +267,13 @@ try {
   const snapshot=raw.prepare("SELECT * FROM contacts ORDER BY id").all();
   await js("("+recheckButton+").click()");
   await until(async()=>releaseGate&&(await progressState()).join()==="1,6,false","first comparison progress");
+  assert.equal(await js("fixtureRoot.querySelector('.result-header h3').textContent"),"Comparing database values");
+  assert.equal(await js("fixtureRoot.querySelector('.result-subhead').hidden"),true);
   releaseGate(); releaseGate=undefined;
   await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('5 matched / 1 differed')"),"read-only comparison");
+  assert.equal(await js("fixtureRoot.querySelector('.result-header h3').textContent"),"Comparison result");
+  assert.equal(await js("fixtureRoot.querySelector('.result-subhead h4').textContent"),"Differences by table");
+  assert.equal(await js("fixtureRoot.querySelector('.result-subhead').hidden"),false);
   assert.equal(await signCount(),previous+2);
   assert.deepEqual(await progressState(),[6,6,false]);
   assert.deepEqual(raw.prepare("SELECT * FROM contacts ORDER BY id").all(),snapshot);
@@ -269,7 +283,7 @@ try {
   const checkboxAt=n=>"fixtureRoot.querySelectorAll('tbody input[type=checkbox]')["+n+"]";
   const confirm="fixtureRoot.querySelector('.confirm-box button:first-of-type')";
   assert.equal(await js(`(${repairSelector}).disabled`),true);
-  assert.match(await js("fixtureRoot.querySelector('.active-table').textContent"),/contacts/);
+  assert.match(await js("fixtureRoot.querySelector('.difference-table').getAttribute('aria-label')"),/contacts/);
   assert.match(await js("fixtureRoot.querySelector('.difference-table').textContent"),/changed@example.invalid.*Empty string/);
   assert.equal(await js("fixtureRoot.querySelector('tbody tr').querySelectorAll('dl').length"),1);
   await js(`(${checkboxAt(0)}).click()`);
@@ -308,9 +322,16 @@ try {
   gateAt={action:"recheck",at:actions.get("recheck")+2};
   await js("("+recheckButton+").click()");
   await until(()=>releaseGate,"pause after a complete comparison page");
-  await simulateBackground();
+  assert.equal(await js("fixtureRoot.querySelector('.controls .pause')"),null);
+  assert.equal(await js("fixtureRoot.querySelector('.progress-head .pause').hidden"),false);
+  const pausePosition=await js("(() => { const p=fixtureRoot.querySelector('.progress-head .pause'), base=p.closest('.result-zone').getBoundingClientRect(), r=p.getBoundingClientRect();return [r.x-base.x,r.y-base.y,r.width]; })()");
+  await js("fixtureRoot.querySelector('.progress-head .pause').click()");
   releaseGate();releaseGate=undefined;
   await waitToResume();
+  assert.equal(await js("fixtureRoot.querySelector('.progress-head .pause').hidden"),true);
+  const resumePosition=await js(`(() => { const p=${resumeButton}, base=p.closest('.result-zone').getBoundingClientRect(), r=p.getBoundingClientRect();return [r.x-base.x,r.y-base.y,r.width]; })()`);
+  assert.deepEqual(resumePosition,pausePosition);
+  assert.match(await js("fixtureRoot.querySelector('.resume-secondary').textContent"),/Clear resume information/);
   const resumePageNumber=actions.get("recheck");
   resumedWithCheckpoint=false;
   await js(`(${resumeButton}).click()`);
@@ -328,6 +349,9 @@ try {
   const picker="fixtureRoot.querySelector('.table-picker select')";
   const pickTable=(suffix)=>js(`(() => { const picker=${picker}; picker.value=Array.from(picker.options).find(option=>option.value.endsWith(${JSON.stringify(suffix)})).value; picker.dispatchEvent(new Event("change")); })()`);
   assert.match(await js(`(${picker}).textContent`),/Contacts.*28 different.*Orders.*4 different/);
+  assert.equal(await js("fixtureRoot.querySelector('.active-table')"),null);
+  assert.match(await js(`(${picker}).selectedOptions[0].textContent`),/Contacts.*28 different/);
+
   assert.equal(await js(`(${picker}).options.length`),14);
   const search="fixtureRoot.querySelector('.table-picker input')";
   assert.equal(await js(`(${search}).hidden`),false);
@@ -344,7 +368,7 @@ try {
   assert.equal(await js("fixtureRoot.querySelector('.lock-panel').hidden"),false);
   assert.equal(await js("fixtureRoot.querySelector('fieldset').hidden"),true);
   await js(`window.fixtureHideAfterPasskey=true;(${resumeButton}).click()`);
-  await until(()=>js("fixtureRoot.querySelector('.lock-panel p').textContent.includes('Return to this tab')"),"temporary native authentication background");
+  await until(()=>js("fixtureRoot.querySelector('.progress-head [aria-live]').textContent.includes('Return to this tab')"),"temporary native authentication background");
   assert.equal(actions.get("resume-row")??0,resumeReads);
   await js("delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange'));");
   await until(()=>js("fixtureRoot.querySelectorAll('tbody tr').length===10 && !fixtureRoot.querySelector('fieldset').disabled"),"reopened without full scan");
@@ -380,6 +404,21 @@ try {
   await pickTable("/admin/tsuifuda-unprotect");
   assert.equal(await js("fixtureRoot.querySelectorAll('tbody tr').length"),8);
   assert.match(await js(`(${repairSelector}).textContent`),/3/);
+  const clearSelection="fixtureRoot.querySelector('.clear-selection')";
+  const writesBeforeClear=actions.get("repair");
+  await js(`(${clearSelection}).click()`);
+  assert.equal(await js(`(${clearSelection}).getAttribute('aria-disabled')`),"true");
+  assert.match(await js(`(${repairSelector}).textContent`),/0/);
+  assert.equal(await js("fixtureRoot.querySelector('nav span').textContent"),"21–28 of 28 records");
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody input:checked').length"),0);
+  await pickTable("/admin/tsuifuda-orders");
+  assert.equal(await js("fixtureRoot.querySelectorAll('tbody input:checked').length"),0);
+  assert.equal(actions.get("repair"),writesBeforeClear);
+  await js(`(${checkboxAt(0)}).click()`);
+  await pickTable("/admin/tsuifuda-unprotect");
+  await js(`(${checkboxAt(0)}).click()`);
+  await js("fixtureRoot.querySelector('nav button:first-child').click();fixtureRoot.querySelector('nav button:first-child').click()");
+  await js(`(${checkboxAt(0)}).click()`);
   const untouched=raw.prepare("SELECT * FROM contacts WHERE id NOT IN (7,27) ORDER BY id").all();
   // A concurrent edit affects only its own selected row.
   raw.prepare("UPDATE contacts SET phone=? WHERE id=27").run("newer");
@@ -420,7 +459,9 @@ try {
   await js(`(${confirm}).click()`);
   await until(()=>js("fixtureRoot.querySelector('[role=status]').textContent.includes('No differences remain.')"),"no differences remain");
   assert.equal(await js("fixtureRoot.querySelector('fieldset').hidden"),true);
-  console.log("Chrome: diff values lock on background, reopen without full scan, resume after lost write response without duplicating updates");
+  assert.equal(await js("fixtureRoot.querySelector('.result-header h3').textContent"),"Repair result");
+  assert.equal(await js("fixtureRoot.querySelector('.result-subhead').hidden"),true);
+  console.log("Chrome: distinct write, comparison and repair headings; diff values lock on background, reopen without full scan, resume after lost write response without duplicating updates");
 
 } finally {
   releaseGate?.();
