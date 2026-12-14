@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const temp = await mkdtemp(join(tmpdir(), "tsuifuda-drizzle-"));
+const destination = process.env.DRIZZLE_PACK_DESTINATION;
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 try {
   const [packed] = JSON.parse(execFileSync(npm, ["pack", "--json", "--ignore-scripts", "--pack-destination", temp],
@@ -21,6 +22,11 @@ try {
     await copyFile(join(project, "test", fixture), join(temp, fixture));
   }
   execFileSync(process.execPath, ["--test", "consumer.test.mjs", "migration.test.mjs", "plan.test.mjs", "cutover.test.mjs", "unprotect.test.mjs"], { cwd: temp, stdio: "inherit" });
+  if (destination) {
+    assert.ok(isAbsolute(destination), "The archive destination must be absolute");
+    await mkdir(destination, { recursive: true });
+    await copyFile(join(temp, packed.filename), join(destination, packed.filename));
+  }
 } finally {
   await rm(temp, { recursive: true, force: true });
 }
