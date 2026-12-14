@@ -224,6 +224,8 @@ try{
   const guideCopy=await js($("#guide-body")+".textContent");
   assert.match(guideCopy,/ターミナルで lab\/fresh\/ から/);
   assert.doesNotMatch(guideCopy,/Mac の/);
+  const readEmailMigration=await js($("#guide-body .guide-lab-commands > li:nth-child(3)")+".textContent");
+  assert.match(readEmailMigration,/自分のアプリ：DB は変更しません.*Lab では：.*進行状態だけ.*問い合わせの値やカラムは変更しません.*npm run db:migrate/);
   await click("#refresh");
   await wait($("#inquiry-1")+".cells[2].textContent.includes('平文 空文字')","restored plaintext visible in DB view");
   assert.match(await js($("#inquiry-1")+".cells[2].textContent"),/暗号文/);

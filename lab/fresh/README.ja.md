@@ -280,10 +280,7 @@ Lab のコマンドはこの検証用 Worker・D1 専用です。自分のアプ
 # email カラムを追加する SQL を生成し、stage.json を更新する（DB は未変更）
 npm run advance -- restore-email
 
-# 生成した SQL と設定を確認してから、同じ段階の変更をコミットする
-git add -- stage.json migrations/ && git commit -m "Lab: advance to restore-email"
-
-# 専用 D1 に SQL を適用する
+# 生成した SQL と設定をレビューし、SQL を専用 D1 に適用する
 npm run db:migrate:remote
 
 # 同じ Worker を次の段階に切り替える
@@ -293,6 +290,10 @@ npm run deploy
 **最後にブラウザで同じ URL を再読み込みし、次の段階の見出しを確認します。** デプロイが成功しても、開いているページは自動では切り替わりません。
 
 `advance` は Lab 専用で、復号・SQL の適用・デプロイは行いません。`--confirmed` が付く段階では、画面のチェック項目と生成した SQL を確認してから適用します。ローカルでは `npm run db:migrate` を使い、デプロイせずに同じポートで `npm run dev` を起動し直します。
+
+**実アプリの DB を変更しない段階：** `add-name`（氏名の保護・二重書きの設定）、`read-email` と `read-name`（読み取り先の変更）、`email-plain`（メールの二重書き停止）。この切り替えで実アプリに適用する SQL はありません。Lab で `npm run db:migrate:remote` が必要なのは、検査して検証 D1 の進行状態を更新するためです。問い合わせの値やカラムには触れません。氏名の既存データを暗号化する処理と、メールの古い暗号文を削除する処理は、それぞれ別に実行します。
+
+検証の記録を残したい場合だけ、生成した SQL と `stage.json` をコミットします。
 
 #### メールだけ解除し、続けて氏名も解除する
 

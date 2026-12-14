@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { stageGuide } from "./guide.mjs";
-import { stageNames } from "./stages.mjs";
+import { migrationFor, stageNames } from "./stages.mjs";
 
 for(const profile of ["fresh","existing"]){
   const stages=profile==="fresh"?stageNames.slice(stageNames.indexOf("both-protected")):stageNames;
@@ -18,6 +18,16 @@ for(const profile of ["fresh","existing"]){
       assert.ok(current.commands.every(command=>command.app && command.label),profile+"/"+next);
       assert.ok(current.commands[0].command.startsWith("npm run advance -- "+next));
       assert.match(current.commands[0].label,/Lab 専用・DB はまだ変更しません/);
+      assert.match(current.commands[1].label,/コミットは不要/);
+      const ddl = /(?:CREATE TABLE|ALTER TABLE|DROP TABLE) inquiries/.test(migrationFor(stage,next,profile));
+      const migration = current.commands.find(item=>item.command==="npm run db:migrate:remote");
+      if(ddl){
+        assert.match(migration.app,/レビューしたマイグレーションを対象 DB に適用/);
+        assert.doesNotMatch(migration.label,/進行状態だけ/);
+      }else{
+        assert.match(migration.app,/DB (の変更は不要|は変更しません)/);
+        assert.match(migration.label,/進行状態だけ.*問い合わせの値やカラムは変更しません/);
+      }
     }else{
       assert.deepEqual(current.commands,[]);
     }

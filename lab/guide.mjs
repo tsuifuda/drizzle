@@ -1,4 +1,4 @@
-import { reviewedStages, stageNames } from "./stages.mjs";
+import { changesInquirySchema, reviewedStages, stageNames } from "./stages.mjs";
 
 const c = (label, command) => ({ label, command });
 const paired = (app, label, command) => ({ app, label, command });
@@ -146,6 +146,22 @@ const transitions = {
   ]
 };
 
+const schemaChanges = {
+  "add-email": "暗号文・内部 ID・解除記録の列を追加します。既存値の暗号化は後で行います。",
+  "email-protected": "暗号文と内部 ID を NOT NULL にし、旧 email を外します。",
+  "both-protected": "旧 name を外します。",
+  "restore-email": "平文の email 列を追加します。既存値の復号・保存は後で行います。",
+  "restore-name": "平文の name 列を追加します。既存値の復号・保存は後で行います。",
+  "all-plain": "平文を残して保護用の列を外し、name を NOT NULL にします。",
+};
+
+const appWithoutSchemaChange = {
+  "add-name": "この切り替えでは DB の変更は不要です。氏名の保護・二重書き設定をデプロイし、既存行の暗号化は後で別に実行します。",
+  "read-email": "DB は変更しません。メールの表示元だけを平文の email に切り替えます。",
+  "email-plain": "この切り替えでは DB の変更は不要です。メールの二重書きを止め、古い暗号文の削除は後で別に実行します。",
+  "read-name": "DB は変更しません。氏名の表示元だけを平文の name に切り替えます。",
+};
+
 const jobTasks = {
   "preview": [
     "移行前に対象項目と件数を読み取り専用で調べます。",
@@ -188,10 +204,17 @@ export function stageGuide(stage, profile, remote, origin) {
   } : plan[stage];
   const next = stageNames[index + 1];
   const transition = transitions[next];
+  const schemaChange=changesInquirySchema(next);
   const commands = transition ? [
     paired(transition[0], transition[1]+"（Lab 専用・DB はまだ変更しません）", "npm run advance -- " + next + (reviewedStages.has(next) ? " --confirmed" : "")),
-    paired("アプリ側の修正とマイグレーションを確認し、同じ変更としてコミットします。","生成された SQL と、Lab が使う段階設定 stage.json を確認してコミットします。", 'git add -- stage.json migrations/ && git commit -m "Lab: advance to ' + next + '"'),
-    paired("レビューしたマイグレーションを対象 DB に適用します。","作成済みの SQL を検証 D1 に適用します。ここで初めて DB が変わります。", remote ? "npm run db:migrate:remote" : "npm run db:migrate"),
+    paired(schemaChange ? "スキーマや設定の変更と、実アプリ用の SQL をレビューします。Git でデプロイする場合は必要な変更をコミットします。" :
+      "Git でデプロイする場合は、読み取りコードや保護設定など変更したファイルだけをコミットします。この段階のマイグレーションは不要です。",
+      "生成ファイルはレビューします。下のコミットは検証の記録を残したいときだけ実行します。SQL の適用・デプロイにコミットは不要です。",
+      'git add -- stage.json migrations/ && git commit -m "Lab: advance to ' + next + '"'),
+    paired(schemaChange ? "レビューしたマイグレーションを対象 DB に適用します。" : appWithoutSchemaChange[next],
+      schemaChange ? "検証 D1 に SQL を適用し、進行状態を更新します。"+schemaChanges[next] :
+        "この SQL は Lab 専用です。検査後に検証 D1 の進行状態だけを更新します。問い合わせの値やカラムは変更しません。",
+      remote ? "npm run db:migrate:remote" : "npm run db:migrate"),
     remote ? paired("変更したアプリをデプロイします。","同じ検証 Worker を更新し、新しい設定を使い始めます。SQL は適用しません。", "npm run deploy") :
       paired("ローカルのアプリを変更後の設定で起動し直します。","Lab の Worker を止め、同じポートで起動し直します。", "npm run dev"),
   ] : [];

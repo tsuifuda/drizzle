@@ -201,6 +201,47 @@ Check that the sixteen plaintext inquiries are visible and you can add and edit 
 
 #### What to change in your own app when adding protection
 
+| Stage | In your app | What to try and verify in the Lab |
+| --- | --- | --- |
+| Before adoption | Locate `inquiries` in `src/db/schema.ts`, its detail and write routes in `src/worker.ts`, and any batch writers. Do not change them yet. | The supplied plaintext rows can be read, added, and edited without a passkey. |
+| Protect email | Add `protectedColumns()` to `inquiries` in `src/db/schema.ts` and add the storage SQL under `migrations/`. Configure email and `mirrorLegacyPlaintext: ["inquiries"]` in `src/db/protection.ts`. Use `store.save / store.update` in `src/worker.ts` and other writers. Follow the examples above and [backfill and verify](../../MIGRATION.md#backfill-plaintext-with-the-cli). | `advance -- add-email` generates test SQL; the `job` helper previews, backfills, and verifies. Editing still works mid-backfill; every converted email matches the original. |
+| Cut over email | Set `protectedColumns({ nullable: false })` in `src/db/schema.ts` and prepare the corresponding SQL under `migrations/`. Switch the detail endpoint in `src/worker.ts` and browser view to passkey-gated decryption. After legacy dependencies drain, remove dual writes from `src/db/protection.ts` and the legacy `email` column from the schema in a separate migration. | `advance -- email-protected --confirmed` bundles constraints and the legacy drop for this fixture. Name stays plaintext; email needs a passkey. |
+| Add name | Add `name: { type: "text", nullable: false }` and `mirrorRestoredFields: { inquiries: ["name"] }` in `src/db/protection.ts`. Keep the old `name` column. Use a job such as `src/jobs/backfill-inquiry-name.ts` to backfill only name. | Use `advance -- add-name` and `job … backfill --apply`. All names compare equal and email ciphertext is unchanged. |
+| Cut over name | Switch the detail endpoint in `src/worker.ts` and the browser view to passkey-gated name decryption. After old readers and writers drain, remove name dual writes from `src/db/protection.ts`, remove the old `name` from `src/db/schema.ts`, and write its drop SQL under `migrations/`. | Use `advance -- both-protected --confirmed`. Both values open with a passkey; subjects are still editable normally. |
+
+Do not rerun the initial backfill CLI to add name to rows that already have ciphertext. Use a field-only backfill. For example, configure `mirrorRestoredFields: { inquiries: ["name"] }` and run `store.update(inquiries, id, { name })` for rows missing the encrypted name while their source values are stable. If concurrent edits are allowed, use a job that checks the source has not changed before storing the encrypted value. The Lab’s name backfill is fixture code for this case.
+
+At each transition, review the generated SQL and `stage.json`. Commit them only if you want a record of the test. Migration and deployment do not require a commit.
+
+```sh
+# Apply SQL to D1
+npm run db:migrate:remote
+
+# Deploy the Worker
+npm run deploy
+```
+
+**After deployment, reload the same URL in your browser and check that the next stage is shown.**
+
+`advance` and `job` are Lab-only helpers, not commands to copy into your app. No GitHub push is needed. On failure, stay on the same stage and resume the failed operation after fixing it. A Worker/schema mismatch returns 409.
+
+<details>
+<summary>Optional: verify mismatch repair</summary>
+
+After restoring email to plaintext, change one synthetic plaintext email in the dedicated D1. Compare to see the mismatch, repair it, and compare again to confirm a match.
+
+</details>
+
+### 4. Optional: remove encryption
+
+This is different from opening protected values for a moment. Use your passkey to decrypt the data, save it in plaintext columns, and switch the app to those columns so later reads no longer need a passkey. Start with email only and keep the name protected.
+
+**Start at `both-protected`:** Confirm you can open email and name using a passkey. Use only the dedicated test Worker and D1. Review the conditions for each stage and run the displayed commands in order. In the new-app Lab, first expand the optional unprotection section.
+
+#### What to change in your own app
+
+The copyable commands operate on this Lab’s Worker and D1. In your app, make the corresponding Drizzle, protection, and read/write changes, then use your own migrations and deployment workflow. Do not copy `advance`, `stage.json`, `lab_state`, or `lab_guard`.
+
 The paths below are **examples in your app**: `src/db/schema.ts` declares tables, `src/db/protection.ts` holds protection rules, `src/worker.ts` serves inquiry endpoints, and `src/admin/unprotect.html` and `src/admin/unprotect.ts` are the admin screen. In an existing app, edit the corresponding files. Put SQL in the D1 binding’s `migrations_dir` in `wrangler.jsonc` (`migrations/` below).
 
 #### Stage 1 example: prepare and restore plaintext email
@@ -243,47 +284,6 @@ The paths below are **examples in your app**: `src/db/schema.ts` declares tables
 
 #### Files and changes for each stage
 
-| Stage | In your app | What to try and verify in the Lab |
-| --- | --- | --- |
-| Before adoption | Locate `inquiries` in `src/db/schema.ts`, its detail and write routes in `src/worker.ts`, and any batch writers. Do not change them yet. | The supplied plaintext rows can be read, added, and edited without a passkey. |
-| Protect email | Add `protectedColumns()` to `inquiries` in `src/db/schema.ts` and add the storage SQL under `migrations/`. Configure email and `mirrorLegacyPlaintext: ["inquiries"]` in `src/db/protection.ts`. Use `store.save / store.update` in `src/worker.ts` and other writers. Follow the examples above and [backfill and verify](../../MIGRATION.md#backfill-plaintext-with-the-cli). | `advance -- add-email` generates test SQL; the `job` helper previews, backfills, and verifies. Editing still works mid-backfill; every converted email matches the original. |
-| Cut over email | Set `protectedColumns({ nullable: false })` in `src/db/schema.ts` and prepare the corresponding SQL under `migrations/`. Switch the detail endpoint in `src/worker.ts` and browser view to passkey-gated decryption. After legacy dependencies drain, remove dual writes from `src/db/protection.ts` and the legacy `email` column from the schema in a separate migration. | `advance -- email-protected --confirmed` bundles constraints and the legacy drop for this fixture. Name stays plaintext; email needs a passkey. |
-| Add name | Add `name: { type: "text", nullable: false }` and `mirrorRestoredFields: { inquiries: ["name"] }` in `src/db/protection.ts`. Keep the old `name` column. Use a job such as `src/jobs/backfill-inquiry-name.ts` to backfill only name. | Use `advance -- add-name` and `job … backfill --apply`. All names compare equal and email ciphertext is unchanged. |
-| Cut over name | Switch the detail endpoint in `src/worker.ts` and the browser view to passkey-gated name decryption. After old readers and writers drain, remove name dual writes from `src/db/protection.ts`, remove the old `name` from `src/db/schema.ts`, and write its drop SQL under `migrations/`. | Use `advance -- both-protected --confirmed`. Both values open with a passkey; subjects are still editable normally. |
-
-Do not rerun the initial backfill CLI to add name to rows that already have ciphertext. Use a field-only backfill. For example, configure `mirrorRestoredFields: { inquiries: ["name"] }` and run `store.update(inquiries, id, { name })` for rows missing the encrypted name while their source values are stable. If concurrent edits are allowed, use a job that checks the source has not changed before storing the encrypted value. The Lab’s name backfill is fixture code for this case.
-
-At each transition, review the SQL and `stage.json` generated by the on-screen steps and commit them together.
-
-```sh
-# Apply SQL to D1
-npm run db:migrate:remote
-
-# Deploy the Worker
-npm run deploy
-```
-
-**After deployment, reload the same URL in your browser and check that the next stage is shown.**
-
-`advance` and `job` are Lab-only helpers, not commands to copy into your app. No GitHub push is needed. On failure, stay on the same stage and resume the failed operation after fixing it. A Worker/schema mismatch returns 409.
-
-<details>
-<summary>Optional: verify mismatch repair</summary>
-
-After restoring email to plaintext, change one synthetic plaintext email in the dedicated D1. Compare to see the mismatch, repair it, and compare again to confirm a match.
-
-</details>
-
-### 4. Optional: remove encryption
-
-This is different from opening protected values for a moment. Use your passkey to decrypt the data, save it in plaintext columns, and switch the app to those columns so later reads no longer need a passkey. Start with email only and keep the name protected.
-
-**Start at `both-protected`:** Confirm you can open email and name using a passkey. Use only the dedicated test Worker and D1. Review the conditions for each stage and run the displayed commands in order. In the new-app Lab, first expand the optional unprotection section.
-
-#### What to change in your own app
-
-The copyable commands operate on this Lab’s Worker and D1. In your app, make the corresponding Drizzle, protection, and read/write changes, then use your own migrations and deployment workflow. Do not copy `advance`, `stage.json`, `lab_state`, or `lab_guard`.
-
 | Stage | In your app | What the Lab prepares |
 | --- | --- | --- |
 | 1. Restore email | Follow the stage 1 example above. | `advance -- restore-email` generates the column-add and stage-tracking SQL. It does not decrypt or save values. |
@@ -315,10 +315,7 @@ In your app, add the plaintext email column to `src/db/schema.ts`, write its SQL
 # Generate SQL to add the email column and update stage.json without changing the database
 npm run advance -- restore-email
 
-# Review the SQL and settings, then commit them together
-git add -- stage.json migrations/ && git commit -m "Lab: advance to restore-email"
-
-# Apply the SQL to the dedicated D1
+# Review the generated SQL and config, then apply SQL to the dedicated D1
 npm run db:migrate:remote
 
 # Deploy the same Worker with the new stage
@@ -328,6 +325,10 @@ npm run deploy
 **Finally, reload the same URL in your browser and check that the next stage is shown.** The open page does not switch stages automatically after deployment.
 
 `advance` is a Lab helper: it does not decrypt, apply SQL, or deploy. For steps marked `--confirmed`, finish the on-screen checks and review the generated SQL before applying it. Locally, use `npm run db:migrate` and restart `npm run dev` on the same port instead of deploying.
+
+**No application DB migration for these switches:** `add-name` (enable name protection and dual writes), `read-email` and `read-name` (switch reads), and `email-plain` (stop dual writes for email). The Lab still runs `npm run db:migrate:remote` to check and update progress in its dedicated D1. It does not change inquiry values or columns. Backfilling existing names and removing retired email ciphertext are separate jobs.
+
+Commit the generated SQL and `stage.json` only if you want a record of the test.
 
 #### Remove email protection first, then name protection
 

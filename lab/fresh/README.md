@@ -280,10 +280,7 @@ In your app, add the plaintext email column to `src/db/schema.ts`, write its SQL
 # Generate SQL to add the email column and update stage.json without changing the database
 npm run advance -- restore-email
 
-# Review the SQL and settings, then commit them together
-git add -- stage.json migrations/ && git commit -m "Lab: advance to restore-email"
-
-# Apply the SQL to the dedicated D1
+# Review the generated SQL and config, then apply SQL to the dedicated D1
 npm run db:migrate:remote
 
 # Deploy the same Worker with the new stage
@@ -293,6 +290,10 @@ npm run deploy
 **Finally, reload the same URL in your browser and check that the next stage is shown.** The open page does not switch stages automatically after deployment.
 
 `advance` is a Lab helper: it does not decrypt, apply SQL, or deploy. For steps marked `--confirmed`, finish the on-screen checks and review the generated SQL before applying it. Locally, use `npm run db:migrate` and restart `npm run dev` on the same port instead of deploying.
+
+**No application DB migration for these switches:** `add-name` (enable name protection and dual writes), `read-email` and `read-name` (switch reads), and `email-plain` (stop dual writes for email). The Lab still runs `npm run db:migrate:remote` to check and update progress in its dedicated D1. It does not change inquiry values or columns. Backfilling existing names and removing retired email ciphertext are separate jobs.
+
+Commit the generated SQL and `stage.json` only if you want a record of the test.
 
 #### Remove email protection first, then name protection
 

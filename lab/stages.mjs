@@ -37,11 +37,13 @@ const commands={
   "restore-name":"ALTER TABLE inquiries ADD COLUMN name TEXT;",
   "all-plain":storageRebuild("inquiries_plain","id INTEGER PRIMARY KEY, subject TEXT NOT NULL, email TEXT, name TEXT NOT NULL","id,subject,email,name"),
 };
+// A stage migration always updates Lab metadata; only these stages change inquiries.
+export const changesInquirySchema = stage => Object.hasOwn(commands, stage);
 export function migrationFor(previous,next,profile){
   if(!["existing","fresh"].includes(profile)) throw Error("Unknown lab profile");
   const index=stageNames.indexOf(next);
   if(index<1 || stageNames[index-1]!==previous) throw Error("Stages must advance in order");
   const guard=fences[next]?" AND NOT EXISTS (SELECT 1 FROM inquiries WHERE "+fences[next]+")":"";
   return "INSERT INTO lab_guard SELECT CASE WHEN EXISTS (SELECT 1 FROM lab_state WHERE id=1 AND stage='"+previous+"' AND profile='"+profile+"')"+guard+" THEN 1 ELSE 0 END;\n"+
-    (commands[next]?commands[next]+"\n":"")+"UPDATE lab_state SET stage='"+next+"' WHERE id=1;\nDELETE FROM lab_guard;\n";
+    (changesInquirySchema(next)?commands[next]+"\n":"")+"UPDATE lab_state SET stage='"+next+"' WHERE id=1;\nDELETE FROM lab_guard;\n";
 }
