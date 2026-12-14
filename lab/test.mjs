@@ -21,7 +21,7 @@ for(const [index,stage] of stageNames.entries()){
     assert.deepEqual(guide.commands,[]);
   }
 }
-assert.equal(stageGuide("both-protected","fresh",false).title,"暗号化した問い合わせを登録・編集する");
+assert.equal(stageGuide("both-protected","fresh",false).title,"Create and edit encrypted inquiries");
 assert.match(stageGuide("both-protected","fresh",false).commands[0].command,/restore-email/);
 assert.equal(stageGuide("both-protected","fresh",false).progress,null);
 assert.equal(stageGuide("both-protected","fresh",false).optionalUnprotect,true);
@@ -84,7 +84,11 @@ try{
   };
   const loginDocument=await reply("/",undefined,{signed:false});
   assert.equal(loginDocument.headers.get("referrer-policy"),"same-origin");
-  assert.match(await loginDocument.text(),/<h1>Tsuifuda の Drizzle ORM プラグイン：既存アプリに導入<\/h1>/);
+  const loginHtml=await loginDocument.text();
+  assert.match(loginHtml,/<html lang="en">/);
+  assert.match(loginHtml,/<h1>Tsuifuda Plugin for Drizzle ORM: Migrate an existing app<\/h1>/);
+  assert.match(loginHtml,/Lab access key/);
+  assert.match(await (await reply("/?lang=ja",undefined,{signed:false})).text(),/<html lang="ja">/);
   for(const source of [{},{origin:"null"},{origin:"https://other.example.invalid"},
       {origin:"null","sec-fetch-site":"cross-site"},{"sec-fetch-site":"same-site"},
       {origin:"https://other.example.invalid","sec-fetch-site":"same-origin"},{origin,"sec-fetch-site":"cross-site"}]){
@@ -102,7 +106,12 @@ try{
   const row=async id=>(await view()).rows.find(item=>item.id===id);
   const initial=await view();
   assert.equal(initial.profile,"existing");
-  const html=await (await reply("/")).text();
+  const englishHtml=await (await reply("/")).text();
+  assert.match(englishHtml,/<html lang="en">/);
+  assert.match(englishHtml,/id="data-heading">Stored data/);
+  assert.match(englishHtml,/See the setup code: installation and configuration/);
+  assert.doesNotMatch(englishHtml.replace("日本語",""),/[ぁ-んァ-ヶ一-龯]/);
+  const html=await (await reply("/?lang=ja")).text();
   assert.match(html,/<title>Tsuifuda の Drizzle ORM プラグイン：既存アプリに導入<\/title>/);
   assert.match(html,/問い合わせの追加・編集を続けながら既存データを暗号化/);
   assert.match(html,/id="guide-body"/);
@@ -231,9 +240,9 @@ try{
   await migrate(await readFile(new URL("fresh/migrations/0001_fresh.sql",import.meta.url),"utf8"));
   await migrate(await readFile(new URL("fresh/migrations/0001_run_identity.sql",import.meta.url),"utf8"));
   stage="both-protected";
-  assert.match(await (await reply("/",undefined,{signed:false})).text(),/<h1>Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入<\/h1>/);
-  assert.match(await (await reply("/")).text(),/<title>Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入<\/title>/);
-  assert.match(await (await reply("/")).text(),/保存時の暗号化と画面での復号を分ける方法/);
+  assert.match(await (await reply("/",undefined,{signed:false})).text(),/<h1>Tsuifuda Plugin for Drizzle ORM: Set up a new app<\/h1>/);
+  assert.match(await (await reply("/")).text(),/<title>Tsuifuda Plugin for Drizzle ORM: Set up a new app<\/title>/);
+  assert.match(await (await reply("/")).text(),/encrypt them on save, and decrypt them only when you need to display them/);
   const freshHtml=await (await reply("/")).text();
   assert.match(freshHtml,/id="implementation-schema"/);
   assert.match(freshHtml,/protectedColumns\(\{ nullable: false \}\)/);

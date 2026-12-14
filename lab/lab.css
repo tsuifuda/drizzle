@@ -87,3 +87,5 @@ select{font:inherit;box-sizing:border-box;min-height:44px;padding:.35rem .55rem}
   .lab-workspace :is(#schema-heading,#implementation-schema,#data-heading,#compare-heading,#editor-heading),
   .lab-workspace:has(#guide-disclosure[open]) :is(#schema-heading,#implementation-schema,#data-heading,#compare-heading,#editor-heading){scroll-margin-top:1rem}
 }
+
+.lab-languages{display:flex;justify-content:flex-end;gap:1rem;margin:0 0 .75rem}.lab-languages [aria-current="page"]{font-weight:700;text-decoration:none}

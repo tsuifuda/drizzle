@@ -87,8 +87,14 @@ try{
   await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:2,mobile:false});
   await cdp("Page.navigate",{url:origin});
   await wait("!!"+$('input[name="token"]'),"access form");
+  assert.equal(await js("document.documentElement.lang"),"en");
+  assert.match(await js("document.querySelector('main').innerText"),/Lab access key/);
   await js($( 'input[name="token"]')+".value="+JSON.stringify(token)+"; document.querySelector('form').requestSubmit()");
   await wait($( "#register") + " && !"+$("#register")+".hidden","passkey registration");
+  assert.equal(await js($("#guide-body > h3")+".textContent"),"Create and edit encrypted inquiries");
+  assert.match(await js($("#guide-body")+".textContent"),/Load sample data/);
+  await click(".lab-languages a[lang=ja]");
+  await wait('document.documentElement.lang==="ja" && document.querySelector("#guide-body > h3")?.textContent.includes("問い合わせ")',"switch to Japanese with access preserved");
   assert.equal(await js($("#guide-body > h3")+".textContent"),"暗号化した問い合わせを登録・編集する");
   assert.equal(await js($("#guide-optional-unprotect summary")+".textContent"),"任意：暗号化を解除する");
   assert.equal(await js($("#guide-optional-unprotect")+".open"),false);
@@ -202,13 +208,16 @@ try{
   assert.equal(await js($("#implementation-widget")+".open"),true);
   assert.match(await js($("#implementation-widget")+".innerText"),/registerUnprotectWidget/);
   await click("#implementation-widget summary");
-  const {root}=await cdp("DOM.getDocument",{depth:-1,pierce:true});
-  const findWidget=node=>node.localName==="tsuifuda-unprotect"?node:
-    node.children?.map(findWidget).find(Boolean);
-  const shadow=findWidget(root)?.shadowRoots?.[0];
-  assert.ok(shadow,"widget closed shadow root not found");
-  const {object}=await cdp("DOM.resolveNode",{backendNodeId:shadow.backendNodeId});
-  await cdp("Runtime.callFunctionOn",{objectId:object.objectId,functionDeclaration:"function(){globalThis.labWidget=this;}"});
+  const exposeWidget=async()=>{
+    const {root}=await cdp("DOM.getDocument",{depth:-1,pierce:true});
+    const findWidget=node=>node.localName==="tsuifuda-unprotect"?node:
+      node.children?.map(findWidget).find(Boolean);
+    const shadow=findWidget(root)?.shadowRoots?.[0];
+    assert.ok(shadow,"widget closed shadow root not found");
+    const {object}=await cdp("DOM.resolveNode",{backendNodeId:shadow.backendNodeId});
+    await cdp("Runtime.callFunctionOn",{objectId:object.objectId,functionDeclaration:"function(){globalThis.labWidget=this;}"});
+  };
+  await exposeWidget();
 
   await wait('window.labWidget?.querySelector(".scope")?.textContent.includes("未保存 1件")',"widget counts").catch(async error=>{
     const state=await js('({stage:document.querySelector("#stage")?.textContent,status:document.querySelector("#status")?.textContent,widget:window.labWidget?.querySelector(".scope")?.textContent,widgetStatus:window.labWidget?.querySelector(".status")?.textContent,head:document.querySelector("#compare")?.hidden})');
@@ -282,9 +291,16 @@ try{
   await wait(disclosure+".open","desktop reopens a mobile-collapsed guide");
   const state=()=>js('fetch("/state").then(response=>response.json()).then(({vaultId,device})=>({vaultId,device}))');
   const firstState=await state();
+  await click(".lab-languages a[lang=en]");
+  await wait('document.documentElement.lang==="en" && !document.querySelector("#compare")?.hidden',"switch back to English");
+  assert.match(await js($("#guide-body")+".textContent"),/Partial removal: restore email only.*No database change/);
+  assert.match(await js($("#implementation-widget summary")+".textContent"),/See the code: the unprotection widget/);
+  await exposeWidget();
+  await wait('window.labWidget?.querySelector(".operation-options")?.textContent.includes("Save decrypted values")',"widget shown in English");
+  assert.equal((await state()).vaultId,firstState.vaultId);
   await mf.setOptions(await workerOptions("both-protected","fresh-browser-retry"));
   await migrateInitial(await mf.getD1Database("LAB_DB","drizzle-lab-ui"));
-  await cdp("Page.navigate",{url:origin+"/"});
+  await cdp("Page.navigate",{url:origin+"/?lang=ja"});
   await wait("!"+$("#register")+".hidden","a new D1 at the same browser origin");
   const restartedState=await state();
   assert.notEqual(restartedState.vaultId,firstState.vaultId);

@@ -1,3 +1,4 @@
+import { labLanguage, translator } from "./language.mjs";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { sqliteTable, integer, text } from "drizzle-orm/sqlite-core";
@@ -26,61 +27,70 @@ const secure=(response,styleNonce)=>{
     "Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'"+widgetStyle+"; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})) headers.set(name,value);
   return new Response(response.body,{status:response.status,headers});
 };
-const loginPage=(title,intro)=>'<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+title+'</title><link rel="stylesheet" href="/lab.css"><main><h1>'+title+'</h1>'+intro+'<form action="/login" method="post"><label>検証用アクセスキー <input name="token" type="password" required autocomplete="off"></label><button>開く</button></form></main></html>';
-const page=(title,intro,help,styleNonce)=>`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><link rel="stylesheet" href="/lab.css">
-<main class="lab-page"><h1>${title}</h1>${intro}${help.setup}<p id="stage"></p>
+const languageLinks=language=>'<nav class="lab-languages" aria-label="'+translator(language)("Language","表示言語")+'"><a href="/?lang=en" lang="en"'+(language==="en"?' aria-current="page"':'')+'>English</a> <a href="/?lang=ja" lang="ja"'+(language==="ja"?' aria-current="page"':'')+'>日本語</a></nav>';
+const loginPage=(title,intro,language,error=false)=>{
+  const t=translator(language);
+  return '<!doctype html><html lang="'+language+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+title+'</title><link rel="stylesheet" href="/lab.css"><main>'+languageLinks(language)+'<h1>'+title+'</h1>'+intro+
+    (error?'<p role="alert">'+t("That access key didn’t match. Check it and try again.","アクセスキーが一致しません。確認してもう一度お試しください。")+'</p>':'')+
+    '<form action="/login?lang='+language+'" method="post"><input type="hidden" name="lang" value="'+language+'"><label>'+t("Lab access key","検証用アクセスキー")+' <input name="token" type="password" required autocomplete="off"></label><button>'+t("Open Lab","開く")+'</button></form></main></html>';
+};
+const page=(title,intro,help,styleNonce,language)=>{
+const t=translator(language);
+return `<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><link rel="stylesheet" href="/lab.css">
+<main class="lab-page">${languageLinks(language)}<h1>${title}</h1>${intro}${help.setup}<p id="stage"></p>
 <div class="lab-workspace" data-guide-width="standard">
-<aside id="guide" aria-label="いまの手順">
+${t("<aside id=\"guide\" aria-label=\"Current procedure\">", "<aside id=\"guide\" aria-label=\"いまの手順\">")}
 <header class="guide-desktop-header">
-<h2>いまの手順</h2>
-<div class="guide-widths" role="group" aria-label="手順の表示幅">
-<button type="button" data-guide-option="narrow" aria-pressed="false">狭い</button>
-<button type="button" data-guide-option="standard" aria-pressed="true">標準</button>
-<button type="button" data-guide-option="wide" aria-pressed="false">広い</button>
+${t("<h2>Current procedure</h2>", "<h2>いまの手順</h2>")}
+${t("<div class=\"guide-widths\" role=\"group\" aria-label=\"Procedure panel width\">", "<div class=\"guide-widths\" role=\"group\" aria-label=\"手順の表示幅\">")}
+${t("<button type=\"button\" data-guide-option=\"narrow\" aria-pressed=\"false\">Narrow</button>", "<button type=\"button\" data-guide-option=\"narrow\" aria-pressed=\"false\">狭い</button>")}
+${t("<button type=\"button\" data-guide-option=\"standard\" aria-pressed=\"true\">Standard</button>", "<button type=\"button\" data-guide-option=\"standard\" aria-pressed=\"true\">標準</button>")}
+${t("<button type=\"button\" data-guide-option=\"wide\" aria-pressed=\"false\">Wide</button>", "<button type=\"button\" data-guide-option=\"wide\" aria-pressed=\"false\">広い</button>")}
 </div>
 </header>
 <details id="guide-disclosure" open>
-<summary id="guide-heading" aria-label="いまの手順" title="いまの手順を開閉">
-<span class="guide-title">いまの手順</span>
+${t("<summary id=\"guide-heading\" aria-label=\"Current procedure\" title=\"Toggle current procedure\">", "<summary id=\"guide-heading\" aria-label=\"いまの手順\" title=\"いまの手順を開閉\">")}
+${t("<span class=\"guide-title\">Current procedure</span>", "<span class=\"guide-title\">いまの手順</span>")}
 <svg class="guide-open-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14m3.5-7h4.5m-1.7-1.7 1.7 1.7-1.7 1.7"/></svg>
 <span class="guide-close-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14 7-5 5 5 5"/></svg></span>
 </summary>
-<div class="guide-content" tabindex="0" role="region" aria-label="手順と操作へのリンク">
-<nav class="guide-jumps" aria-label="操作へ移動"><a href="#schema-heading">テーブル構造</a><a href="#data-heading">保存データ</a><a href="#compare-heading" id="guide-compare-link" hidden>復号・照合</a></nav>
+${t("<div class=\"guide-content\" tabindex=\"0\" role=\"region\" aria-label=\"Procedure and action links\">", "<div class=\"guide-content\" tabindex=\"0\" role=\"region\" aria-label=\"手順と操作へのリンク\">")}
+${t("<nav class=\"guide-jumps\" aria-label=\"Jump to a section\"><a href=\"#schema-heading\">Table schema</a><a href=\"#data-heading\">Stored data</a><a href=\"#compare-heading\" id=\"guide-compare-link\" hidden>Decrypt and compare</a></nav>", "<nav class=\"guide-jumps\" aria-label=\"操作へ移動\"><a href=\"#schema-heading\">テーブル構造</a><a href=\"#data-heading\">保存データ</a><a href=\"#compare-heading\" id=\"guide-compare-link\" hidden>復号・照合</a></nav>")}
 <div id="guide-body"></div></div>
 </details></aside>
 <div class="lab-operations">
 <section class="schema-card" aria-labelledby="schema-heading"><details id="schema-panel">
-<summary id="schema-heading"><h2>テーブル構造 <code>inquiries</code></h2></summary>
+${t("<summary id=\"schema-heading\"><h2>Table schema <code>inquiries</code></h2></summary>", "<summary id=\"schema-heading\"><h2>テーブル構造 <code>inquiries</code></h2></summary>")}
 <div class="schema-card-body">
-<div class="scroll"><table class="schema-table"><thead><tr><th scope="col">カラム名</th><th scope="col">型・制約</th><th scope="col">保存データとの対応</th></tr></thead><tbody id="schema"></tbody></table></div>
+${t("<div class=\"scroll\"><table class=\"schema-table\"><thead><tr><th scope=\"col\">Column</th><th scope=\"col\">Type and constraints</th><th scope=\"col\">Where it appears</th></tr></thead><tbody id=\"schema\"></tbody></table></div>", "<div class=\"scroll\"><table class=\"schema-table\"><thead><tr><th scope=\"col\">カラム名</th><th scope=\"col\">型・制約</th><th scope=\"col\">保存データとの対応</th></tr></thead><tbody id=\"schema\"></tbody></table></div>")}
 ${help.storage}</div></details></section>
-<section aria-labelledby="data-heading"><h2 id="data-heading">保存データ</h2>
+${t("<section aria-labelledby=\"data-heading\"><h2 id=\"data-heading\">Stored data</h2>", "<section aria-labelledby=\"data-heading\"><h2 id=\"data-heading\">保存データ</h2>")}
 <div class="toolbar">
-<button id="new" type="button" disabled>新規登録</button><button id="seed" type="button" hidden>サンプルデータを入れる</button><button id="refresh" type="button">DB表示を更新</button>
-<button id="register" type="button" hidden>検証用パスキーを登録</button><button id="finish" type="button" hidden>パスキーで設定を完了</button>
-<button id="open" type="button" hidden>パスキーで保護項目を開く</button><button id="lock" type="button" hidden>ロックする</button>
+${t("<button id=\"new\" type=\"button\" disabled>New inquiry</button><button id=\"seed\" type=\"button\" hidden>Load sample data</button><button id=\"refresh\" type=\"button\">Refresh database view</button>", "<button id=\"new\" type=\"button\" disabled>新規登録</button><button id=\"seed\" type=\"button\" hidden>サンプルデータを入れる</button><button id=\"refresh\" type=\"button\">DB表示を更新</button>")}
+${t("<button id=\"register\" type=\"button\" hidden>Register a test passkey</button><button id=\"finish\" type=\"button\" hidden>Complete setup with passkey</button>", "<button id=\"register\" type=\"button\" hidden>検証用パスキーを登録</button><button id=\"finish\" type=\"button\" hidden>パスキーで設定を完了</button>")}
+${t("<button id=\"open\" type=\"button\" hidden>Open protected fields with passkey</button><button id=\"lock\" type=\"button\" hidden>Lock</button>", "<button id=\"open\" type=\"button\" hidden>パスキーで保護項目を開く</button><button id=\"lock\" type=\"button\" hidden>ロックする</button>")}
 </div><p id="status" role="status"></p>
 ${help.dataBefore}
 <div id="editor" class="editor" hidden><h3 id="editor-heading" tabindex="-1"></h3>
 <form id="edit" aria-labelledby="editor-heading" autocomplete="off">
-<label>件名 <input name="subject" maxlength="120" required placeholder="例：配送予定を確認したい"></label>
-<label id="edit-email-mode-field">返信先の種類 <select id="email-mode" name="emailMode"><option value="text">メールアドレスを入力</option><option value="null">NULL（値なし）</option><option value="empty">空文字</option></select></label>
-<label id="edit-email-field">返信先メール <input name="email" maxlength="120" inputmode="email" placeholder="例：sample@example.invalid"></label>
-<p id="edit-email-locked" class="editor-locked" hidden>返信先メール <strong>ロック中</strong></p>
-<label id="edit-name-field">氏名 <input name="name" maxlength="120"></label>
-<p id="edit-name-locked" class="editor-locked" hidden>氏名 <strong>ロック中</strong></p>
-<p id="editor-help" class="editor-note" hidden>ロック中は、現在の値や未入力かどうかは表示されません。編集するには、保存データの「パスキーで保護項目を開く」を押してから、この行を開き直してください。</p>
-<div class="toolbar"><button id="save" type="submit">登録する</button><button id="cancel" type="button">キャンセル</button></div>
+${t("<label>Subject <input name=\"subject\" maxlength=\"120\" required placeholder=\"Example: When will my order ship?\"></label>", "<label>件名 <input name=\"subject\" maxlength=\"120\" required placeholder=\"例：配送予定を確認したい\"></label>")}
+${t("<label id=\"edit-email-mode-field\">Reply email value <select id=\"email-mode\" name=\"emailMode\"><option value=\"text\">Enter an email address</option><option value=\"null\">No value (NULL)</option><option value=\"empty\">Empty string</option></select></label>", "<label id=\"edit-email-mode-field\">返信先の種類 <select id=\"email-mode\" name=\"emailMode\"><option value=\"text\">メールアドレスを入力</option><option value=\"null\">NULL（値なし）</option><option value=\"empty\">空文字</option></select></label>")}
+${t("<label id=\"edit-email-field\">Reply email <input name=\"email\" maxlength=\"120\" inputmode=\"email\" placeholder=\"Example: sample@example.invalid\"></label>", "<label id=\"edit-email-field\">返信先メール <input name=\"email\" maxlength=\"120\" inputmode=\"email\" placeholder=\"例：sample@example.invalid\"></label>")}
+${t("<p id=\"edit-email-locked\" class=\"editor-locked\" hidden>Reply email <strong>Locked</strong></p>", "<p id=\"edit-email-locked\" class=\"editor-locked\" hidden>返信先メール <strong>ロック中</strong></p>")}
+${t("<label id=\"edit-name-field\">Customer name <input name=\"name\" maxlength=\"120\"></label>", "<label id=\"edit-name-field\">氏名 <input name=\"name\" maxlength=\"120\"></label>")}
+${t("<p id=\"edit-name-locked\" class=\"editor-locked\" hidden>Customer name <strong>Locked</strong></p>", "<p id=\"edit-name-locked\" class=\"editor-locked\" hidden>氏名 <strong>ロック中</strong></p>")}
+${t("<p id=\"editor-help\" class=\"editor-note\" hidden>While these fields are locked, their values and whether they are blank stay hidden. To edit them, select Open protected fields with passkey under Stored data, then reopen the row.</p>", "<p id=\"editor-help\" class=\"editor-note\" hidden>ロック中は、現在の値や未入力かどうかは表示されません。編集するには、保存データの「パスキーで保護項目を開く」を押してから、この行を開き直してください。</p>")}
+${t("<div class=\"toolbar\"><button id=\"save\" type=\"submit\">Create inquiry</button><button id=\"cancel\" type=\"button\">Cancel</button></div>", "<div class=\"toolbar\"><button id=\"save\" type=\"submit\">登録する</button><button id=\"cancel\" type=\"button\">キャンセル</button></div>")}
 <p id="edit-status" class="editor-note" role="status" hidden></p>
 </form></div>
-<div class="scroll" tabindex="0" role="region" aria-label="問い合わせの保存データ"><table id="rows" class="data-table"></table></div>
+${t("<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"Stored inquiries\"><table id=\"rows\" class=\"data-table\"></table></div>", "<div class=\"scroll\" tabindex=\"0\" role=\"region\" aria-label=\"問い合わせの保存データ\"><table id=\"rows\" class=\"data-table\"></table></div>")}
 ${help.data}</section>
-<section id="compare" aria-labelledby="compare-heading" hidden><h2 id="compare-heading">復号・照合</h2><tsuifuda-unprotect></tsuifuda-unprotect>
+${t("<section id=\"compare\" aria-labelledby=\"compare-heading\" hidden><h2 id=\"compare-heading\">Decrypt and compare</h2><tsuifuda-unprotect></tsuifuda-unprotect>", "<section id=\"compare\" aria-labelledby=\"compare-heading\" hidden><h2 id=\"compare-heading\">復号・照合</h2><tsuifuda-unprotect></tsuifuda-unprotect>")}
 ${help.widgetBelow}</section>
 </div></div>
 </main><script type="module" src="/app.js" nonce="${styleNonce}"></script></html>`;
-const html=body=>new Response(body,{headers:{"content-type":"text/html;charset=utf-8"}});
+};
+const html=(body,status=200)=>new Response(body,{status,headers:{"content-type":"text/html;charset=utf-8"}});
 const protectionFor=(names,fields)=>({inquiries:Object.fromEntries(names.map(field=>[field,fields[field]]))});
 const tableFor=(stage,nullable)=>sqliteTable("inquiries",{id:integer().primaryKey(),subject:text().notNull(),
   ...Object.fromEntries(stage.plain.map(name=>[name,name==="name"&& !(stage.restore && stage.mirror?.includes(name))?text().notNull():text()])),
@@ -93,30 +103,31 @@ async function body(request){
 }
 const owner={subject:"lab-owner",deviceId:"lab-device"};
 const scope=()=>sql`1 = 1`;
-const samples=[
-  {subject:"配送予定を確認したい",email:"delivery@example.invalid",name:"サンプル 導子"},
-  {subject:"領収書を発行してほしい",email:null,name:"サンプル 領太"},
-  {subject:"色を変更したい",email:"",name:"サンプル 彩"},
-  {subject:"ギフト包装の相談",email:"gift@example.invalid",name:"サンプル 包"},
-  {subject:"注文内容を変更したい",email:"order@example.invalid",name:"サンプル 直"},
-  {subject:"返品方法を知りたい",email:"returns@example.invalid",name:"サンプル 返美"},
+const samples=t=>[
+  {subject:t("When will my order ship?", "配送予定を確認したい"),email:"delivery@example.invalid",name:t("Morgan Carter", "サンプル 導子")},
+  {subject:t("Could you send me a receipt?", "領収書を発行してほしい"),email:null,name:t("Jordan Lee", "サンプル 領太")},
+  {subject:t("Can I change the color?", "色を変更したい"),email:"",name:t("Taylor Brooks", "サンプル 彩")},
+  {subject:t("Do you offer gift wrapping?", "ギフト包装の相談"),email:"gift@example.invalid",name:t("Casey Rivera", "サンプル 包")},
+  {subject:t("Can I change my order?", "注文内容を変更したい"),email:"order@example.invalid",name:t("Avery Patel", "サンプル 直")},
+  {subject:t("How do I return an item?", "返品方法を知りたい"),email:"returns@example.invalid",name:t("Riley Kim", "サンプル 返美")},
 ];
 const samplesAvailable="NOT EXISTS (SELECT 1 FROM inquiries WHERE protected_record_id GLOB 'lab-sample-*') AND EXISTS (SELECT 1 FROM lab_state WHERE id=1 AND profile='fresh' AND stage='both-protected')";
 async function canSeed(d1){
   return Boolean((await d1.prepare("SELECT "+samplesAvailable+" AS available").first()).available);
 }
-async function seedFresh(ctx){
+async function seedFresh(ctx,language){
+  const examples=samples(translator(language));
   const {d1,registry}=ctx;
   if(!await canSeed(d1))return json({added:0});
   const seal=createProtectedPayloadWriter({fields:["email","name"],registry});
   const values=[];
-  for(const [index,{subject,email,name}] of samples.entries()){
+  for(const [index,{subject,email,name}] of examples.entries()){
     const recordId="lab-sample-"+(index+1);
     values.push(subject,recordId,JSON.stringify(await seal(recordId,{email,name})));
   }
   // Insert the whole sample in one write. A repeated click or concurrent manual
   // registration cannot duplicate samples or overwrite an existing inquiry.
-  const placeholders=samples.map(()=>"(?,?,?)").join(",");
+  const placeholders=examples.map(()=>"(?,?,?)").join(",");
   const result=await d1.prepare("WITH sample(subject,record_id,details) AS (VALUES "+placeholders+") "+
     "INSERT INTO inquiries (subject,protected_record_id,protected_details) "+
     "SELECT subject,record_id,details FROM sample WHERE "+samplesAvailable).bind(...values).run();
@@ -200,12 +211,12 @@ async function contribution(ctx,env,input){
   return json({contribution:makeThresholdContribution(bytes(env.LAB_RELAY_SHARE),input.enc)});
 }
 async function handle(request,env,profile,selected,setup,styleNonce){
-  const title=profile==="fresh"?"Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入":"Tsuifuda の Drizzle ORM プラグイン：既存アプリに導入";
+  const url=new URL(request.url), language=labLanguage(url.searchParams.get("lang")), t=translator(language);
+  const title=profile==="fresh"?t("Tsuifuda Plugin for Drizzle ORM: Set up a new app", "Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入"):t("Tsuifuda Plugin for Drizzle ORM: Migrate an existing app", "Tsuifuda の Drizzle ORM プラグイン：既存アプリに導入");
   const [scenario, tryIt, learn]=profile==="fresh"
-    ? ['架空の通販ショップに問い合わせ窓口を新設する想定です。','問い合わせを1件登録。件名はそのまま読めて、返信先メールと氏名はDBに暗号文で保存され、パスキーで読めることを確かめます。','Drizzleで保護する項目を指定し、保存時の暗号化と画面での復号を分ける方法が分かります。']
-    : ['架空の通販ショップで、平文の問い合わせ16件を使って対応中という想定です。','問い合わせの追加・編集を続けながら既存データを暗号化し、復号して元の値と照合します。切り替え後はメールだけを平文に戻し、氏名は保護したままにできます。','既存データをまとめて変換し、照合後に切り替え、必要な項目だけ暗号化を解除する手順が分かります。'];
-  const intro='<p>'+scenario+'</p><ul><li><strong>試せること：</strong>'+tryIt+'</li><li><strong>学べること：</strong>'+learn+'</li></ul>';
-  const url=new URL(request.url);
+    ? [t("You’re setting up the support inbox for a fictional online store.", '架空の通販ショップに問い合わせ窓口を新設する想定です。'),t("Create an inquiry. The subject stays readable, while the reply email and customer name are stored as ciphertext and can be opened with a passkey.", '問い合わせを1件登録。件名はそのまま読めて、返信先メールと氏名はDBに暗号文で保存され、パスキーで読めることを確かめます。'),t("Learn how to select fields to protect in Drizzle, encrypt them on save, and decrypt them only when you need to display them.", 'Drizzleで保護する項目を指定し、保存時の暗号化と画面での復号を分ける方法が分かります。')]
+    : [t("You’re already handling support for a fictional online store with 16 plaintext inquiries.", '架空の通販ショップで、平文の問い合わせ16件を使って対応中という想定です。'),t("Keep adding and editing inquiries while you encrypt existing data, then decrypt and compare it with the originals. After cutover, restore email to plaintext while keeping names protected.", '問い合わせの追加・編集を続けながら既存データを暗号化し、復号して元の値と照合します。切り替え後はメールだけを平文に戻し、氏名は保護したままにできます。'),t("Learn how to backfill existing data, verify it before switching over, and remove encryption from selected fields.", '既存データをまとめて変換し、照合後に切り替え、必要な項目だけ暗号化を解除する手順が分かります。')];
+  const intro='<p>'+scenario+t("</p><ul><li><strong>Try it:</strong> ", '</p><ul><li><strong>試せること：</strong>')+tryIt+t("</li><li><strong>Learn:</strong> ", '</li><li><strong>学べること：</strong>')+learn+'</li></ul>';
   const service="drizzle-lab-"+profile;
   const acceptsOrigin=env.LAB_ORIGIN?url.origin===env.LAB_ORIGIN:
     url.protocol==="https:" && new RegExp("^"+service+"\\.[a-z0-9-]+\\.workers\\.dev$").test(url.hostname);
@@ -224,14 +235,22 @@ async function handle(request,env,profile,selected,setup,styleNonce){
   }
   if(url.pathname==="/login" && request.method==="POST"){
     const form=await request.formData();
-    if(!equal(form.get("token"),env.LAB_ACCESS_TOKEN)) return json({error:"access"},403);
-    return new Response(null,{status:303,headers:{location:"/","set-cookie":"lab_session="+cookie+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800"+(url.protocol==="https:"?"; Secure":"")}});
+    const loginLanguage=labLanguage(form.get("lang"));
+    if(!equal(form.get("token"),env.LAB_ACCESS_TOKEN)) return html(loginPage(title,intro,language,true),403);
+    return new Response(null,{status:303,headers:{location:loginLanguage==="ja"?"/?lang=ja":"/","set-cookie":"lab_session="+cookie+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800"+(url.protocol==="https:"?"; Secure":"")}});
   }
-  if(!browser && !tool) return url.pathname==="/"&&request.method==="GET"?html(loginPage(title,intro)):json({error:"access"},403);
+  if(!browser && !tool) return url.pathname==="/"&&request.method==="GET"?html(loginPage(title,intro,language)):json({error:"access"},403);
   const {stage:stageName}=selected, stage=stages[stageName];
   const state=await env.LAB_DB.prepare("SELECT * FROM lab_state WHERE id=1").first();
-  if(!stage || state?.profile!==profile || state.stage!==stageName) return json({error:"stage-mismatch"},409);
-  if(url.pathname==="/" && request.method==="GET") return html(page(title,intro,implementationHelp(profile),styleNonce));
+  if(!stage || state?.profile!==profile || state.stage!==stageName){
+    if(url.pathname==="/" && request.method==="GET"){
+      const message=t("The Worker and the database are at different Lab stages. Finish applying the migration and deploy the Worker for the same stage, then reload.",
+        "Worker と D1 の検証段階が一致していません。対象段階の SQL を適用し、同じ段階の Worker をデプロイしてから再読み込みしてください。");
+      return html('<!doctype html><html lang="'+language+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+title+'</title><link rel="stylesheet" href="/lab.css"><main>'+languageLinks(language)+'<h1>'+title+'</h1><p role="alert">'+message+'</p><p><code>stage-mismatch</code></p></main></html>',409);
+    }
+    return json({error:"stage-mismatch"},409);
+  }
+  if(url.pathname==="/" && request.method==="GET") return html(page(title,intro,implementationHelp(profile,language),styleNonce,language));
   if(url.pathname==="/app.js" && request.method==="GET") return env.LAB_ASSETS.fetch(request);
   // Existing enrollments retain their original vault identity. A new D1 gets a fresh identity,
   // so an earlier enrollment stored at the same origin cannot occupy the current browser slot.
@@ -254,7 +273,7 @@ async function handle(request,env,profile,selected,setup,styleNonce){
   if(url.pathname==="/api/threshold/session" && device) return json({subject:owner.subject,epoch:1,canApprove:false});
   if(url.pathname==="/api/threshold/contribute" && stage.protected.length) return contribution(ctx,env,await body(request));
   if(url.pathname==="/seed" && browser && profile==="fresh" && stageName==="both-protected"){
-    return device?seedFresh(ctx):json({error:"enroll-first"},409);
+    return device?seedFresh(ctx,language):json({error:"enroll-first"},409);
   }
   if(url.pathname==="/edit" && browser){
     const {id,op,values}=await body(request);

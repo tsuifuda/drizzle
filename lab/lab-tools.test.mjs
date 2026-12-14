@@ -10,7 +10,7 @@ import { migrationFor, stageNames } from "./stages.mjs";
 for(const profile of ["fresh","existing"]){
   const stages=profile==="fresh"?stageNames.slice(stageNames.indexOf("both-protected")):stageNames;
   for(const [index,stage] of stages.entries()){
-    const current=stageGuide(stage,profile,true,"https://example.invalid");
+    const current=stageGuide(stage,profile,true,"https://example.invalid","ja");
     const next=stages[index+1];
     assert.ok(current.appChange && current.steps.length && current.checks.length,profile+"/"+stage);
     assert.ok(current.steps.filter(step=>step.command).every(step=>step.app && step.label),profile+"/"+stage);
@@ -33,14 +33,21 @@ for(const profile of ["fresh","existing"]){
     }
   }
 }
-assert.match(stageGuide("both-protected","fresh",true).appChange,/設定済み/);
-assert.match(stageGuide("restore-email","fresh",true).appChange,/schema\.ts.*tsuifuda_unprotect_receipt.*protection\.ts.*admin\/tsuifuda-unprotect.*復号して照合/);
-assert.match(stageGuide("read-email","fresh",true).commands[0].app,/protection\.ts.*メールだけを外し/);
-const restoreName=stageGuide("email-plain","fresh",true).commands[0];
+assert.match(stageGuide("both-protected","fresh",true,undefined,"ja").appChange,/設定済み/);
+assert.match(stageGuide("restore-email","fresh",true,undefined,"ja").appChange,/schema\.ts.*tsuifuda_unprotect_receipt.*protection\.ts.*admin\/tsuifuda-unprotect.*復号して照合/);
+assert.match(stageGuide("read-email","fresh",true,undefined,"ja").commands[0].app,/protection\.ts.*メールだけを外し/);
+const restoreName=stageGuide("email-plain","fresh",true,undefined,"ja").commands[0];
 assert.match(restoreName.app,/schema\.ts.*name: text\(\).*protection\.ts.*二重書き/);
 assert.match(restoreName.label,/DB を変更しません.*管理画面で復号・保存して照合/);
 assert.equal(restoreName.command,"npm run advance -- restore-name --confirmed");
-assert.match(stageGuide("add-name","existing",true).appChange,/初回変換 CLI は使わず/);
+assert.match(stageGuide("add-name","existing",true,undefined,"ja").appChange,/初回変換 CLI は使わず/);
+
+for(const stage of stageNames){
+  const guide=stageGuide(stage,"existing",true,"https://example.invalid");
+  assert.doesNotMatch(JSON.stringify(guide),/[ぁ-んァ-ヶ一-龯]/,stage);
+}
+assert.match(stageGuide("restore-email","fresh",true).commands[2].app,/No database change/);
+assert.match(stageGuide("restore-email","fresh",true).commands[2].label,/without changing any inquiry values or columns/);
 
 const shared=fileURLToPath(new URL(".",import.meta.url));
 const root=await mkdtemp(join(tmpdir(),"drizzle-lab-tools-"));

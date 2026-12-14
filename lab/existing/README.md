@@ -70,7 +70,7 @@ The Lab's [`worker.mjs`](worker.mjs) imports both files. The Lab reads local sou
 | `protected_details` | Stores ciphertext for the protected fields | Nullable |
 | `tsuifuda_unprotect_receipt` | Verification record for writing back plaintext (added by the Lab) | Nullable TEXT |
 
-When switching a protected field back to plaintext storage, an administrator can write back and verify the values in the Lab's decryption and comparison section (復号・照合). The verification record is stored in `tsuifuda_unprotect_receipt`. This column is not needed for temporary viewing with a passkey.
+When switching a protected field back to plaintext storage, an administrator can write back and verify the values in the Lab’s **Decrypt and compare** section. The verification record is stored in `tsuifuda_unprotect_receipt`. This column is not needed for temporary viewing with a passkey.
 
 Example SQL for an application that will also test switching back to plaintext columns. Omit `tsuifuda_unprotect_receipt` if you only need protected writes and reads.
 
@@ -191,6 +191,8 @@ After migration, open the URL printed by the deploy command and enter the access
 </details>
 
 ### 3. Verify
+
+The Lab opens in English by default. Select **日本語** or **English** at the top of the page to change the interface. The instructions below use the English labels.
 
 Check that the sixteen plaintext inquiries are visible and you can add and edit them. Follow the on-screen guide in order.
 
@@ -332,7 +334,7 @@ Commit the generated SQL and `stage.json` only if you want a record of the test.
 
 #### Remove email protection first, then name protection
 
-1. **Prepare and fill the plaintext email column (`restore-email`).** `draft-restore` reports the selected fields, destination columns, and any SQL needed to add missing columns; it does not write. In the browser with the registered test passkey, open the decryption and comparison panel, choose to save decrypted values, select email only, and authenticate. Refresh the DB display. In “保存データ” (stored data), check that “メール｜DB状態” (email in the DB) shows both plaintext and ciphertext for populated email addresses, that NULL and empty values are preserved, and that name ciphertext remains. The app still reads from ciphertext at this stage. Compare all decrypted values with the stored plaintext. Comparison does not write.
+1. **Prepare and fill the plaintext email column (`restore-email`).** `draft-restore` reports the selected fields, destination columns, and any SQL needed to add missing columns; it does not write. In the browser with the registered test passkey, open the decryption and comparison panel, choose to save decrypted values, select email only, and authenticate. Select **Refresh database view**. Under **Stored data**, check that **Email in DB** shows both plaintext and ciphertext for populated email addresses, that NULL and empty values are preserved, and that name ciphertext remains. The app still reads from ciphertext at this stage. Compare all decrypted values with the stored plaintext. Comparison does not write.
 2. **Switch email reads to plaintext (`read-email`).** Confirm that email is readable without a passkey and the name is still protected. Edit an email while the app still writes both versions, then compare all rows again.
 3. **Remove only the email ciphertext (`email-plain`).** Confirm that new email edits write to plaintext only. Preview with the on-screen `cleanup` command, then remove the email ciphertext with `cleanup --apply --confirmed`. Preview again: `eligible` and `conflicts` should be zero, and names should still open with the passkey. Stop here if you only want partial removal.
 4. **Save names as plaintext (`restore-name`).** Use `draft-restore` to check the destination. Select only the name, authenticate, save the decrypted values, then compare all rows.
