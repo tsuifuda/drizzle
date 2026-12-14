@@ -42,14 +42,19 @@ try{
   [script,css]=await Promise.all([built("./app.mjs","esm"),readFile(new URL("./lab.css",import.meta.url),"utf8")]);
   server.listen(0,"127.0.0.1");await once(server,"listening");
   origin="http://localhost:"+server.address().port;
-  const workerOptions=async stage=>convertV4MiniflareOptions({d1Persist:join(directory,"db"),workers:[{
+  const workerOptions=async (stage,database="fresh-browser-fixture")=>convertV4MiniflareOptions({d1Persist:join(directory,"db"),workers:[{
     name:"drizzle-lab-ui",modules:true,script:await built("./fresh/worker.mjs","esm",stage),compatibilityDate:"2026-12-09",bindings:{
       LAB_ORIGIN:origin,LAB_RUN:"drizzle-lab-fresh",LAB_ACCESS_TOKEN:token,LAB_RELAY_SHARE:relay.secret,LAB_RELAY_PUBLIC:relay.publicShare
-    },d1Databases:{LAB_DB:"fresh-browser-fixture"}}]});
+    },d1Databases:{LAB_DB:database}}]});
   mf=new Miniflare(await workerOptions("both-protected"));
   const d1=await mf.getD1Database("LAB_DB","drizzle-lab-ui");
-  const sql=await readFile(new URL("./fresh/migrations/0001_fresh.sql",import.meta.url),"utf8");
-  await d1.batch(sql.split(";").map(s=>s.trim()).filter(Boolean).map(s=>d1.prepare(s)));
+  const migrateInitial=async database=>{
+    for(const file of ["0001_fresh.sql","0001_run_identity.sql"]){
+      const sql=await readFile(new URL("./fresh/migrations/"+file,import.meta.url),"utf8");
+      await database.batch(sql.split(";").map(s=>s.trim()).filter(Boolean).map(s=>database.prepare(s)));
+    }
+  };
+  await migrateInitial(d1);
   browser=spawn(chrome,["--headless","--no-first-run","--disable-background-networking","--remote-debugging-port=0","--user-data-dir="+directory,"about:blank"],{stdio:"ignore"});
   browser.on("error",err=>{failure=err;});
   const port=await until(async()=>(await readFile(join(directory,"DevToolsActivePort"),"utf8").catch(()=>"")).split("\n")[0],"Chrome startup");
@@ -266,6 +271,19 @@ try{
   assert.equal(await js(disclosure+".open"),false);
   await cdp("Emulation.setDeviceMetricsOverride",{width:1280,height:800,deviceScaleFactor:1,mobile:false});
   await wait(disclosure+".open","desktop reopens a mobile-collapsed guide");
+  const state=()=>js('fetch("/state").then(response=>response.json()).then(({vaultId,device})=>({vaultId,device}))');
+  const firstState=await state();
+  await mf.setOptions(await workerOptions("both-protected","fresh-browser-retry"));
+  await migrateInitial(await mf.getD1Database("LAB_DB","drizzle-lab-ui"));
+  await cdp("Page.navigate",{url:origin+"/"});
+  await wait("!"+$("#register")+".hidden","a new D1 at the same browser origin");
+  const restartedState=await state();
+  assert.notEqual(restartedState.vaultId,firstState.vaultId);
+  assert.equal(restartedState.device,false);
+  await click("#register");
+  const enrolledAgain=await wait($("#finish")+".hidden ? (!"+$("#new")+".disabled && 'done') : 'finish'","passkey registration on the second D1 in the same browser");
+  if(enrolledAgain==="finish"){await click("#finish");await wait("!"+$("#new")+".disabled","second registration finish");}
+  assert.equal((await state()).device,true);
   console.log("Chrome: unprotection widget stylesheet under CSP and passkey save verified.");
   console.log("Chrome: vertical schema, linked labels, automatic ID, row edit, empty string, preserved name ciphertext, and manual lock verified at 390 px.");
 }finally{

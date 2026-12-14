@@ -273,7 +273,7 @@ npm run cleanup:db
 
 If you no longer need the test passkey, remove it from your password manager.
 
-To start over after deleting D1, remove your working `wrangler.jsonc` and copy the template again in step 1.
+To start over after deleting D1, remove your working `wrangler.jsonc` and copy the template again in step 1. With a new D1, you can register a test passkey again at the same URL in the same browser without clearing site data.
 
 ## Optional: local-only rehearsal
 

@@ -232,7 +232,7 @@ async function refresh(){
   current=await api("/state");
   drawGuide();
   $("#stage").textContent=current.run+" / "+current.stage+" / "+current.stats.rows+"件（表示 "+current.stats.displayed+"件）";
-  binding={vaultId:current.run,deviceId:"lab-device",label:"Drizzle 検証 "+current.run};
+  binding={vaultId:current.vaultId,deviceId:"lab-device",label:"Drizzle 検証 "+current.run};
   unlock=null;
   renderSchema();render();syncToolbar();
   $("#register").hidden=!(current.protected.length&&!current.device);

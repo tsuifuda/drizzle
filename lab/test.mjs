@@ -130,11 +130,12 @@ try{
   const signing=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
   const hex=value=>Buffer.from(value).toString("hex");
   const proofKey=hex(await crypto.subtle.exportKey("raw",signing.publicKey));
+  let vaultId=runFor(profile);
   async function unlock(publicKey,id,envelope){
     const nonce=hex(crypto.getRandomValues(new Uint8Array(32))), expiresAt=Math.floor(Date.now()/1000)+30;
-    const signed=["passkey-vault/threshold-contribution/v2","lab-owner",runFor(profile),"lab-device",id,envelope.enc,1,nonce,expiresAt];
+    const signed=["passkey-vault/threshold-contribution/v2","lab-owner",vaultId,"lab-device",id,envelope.enc,1,nonce,expiresAt];
     const signature=hex(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signing.privateKey,new TextEncoder().encode(JSON.stringify(signed))));
-    const request={vaultId:runFor(profile),deviceId:"lab-device",recordId:id,enc:envelope.enc,epoch:1,nonce,expiresAt,signature};
+    const request={vaultId,deviceId:"lab-device",recordId:id,enc:envelope.enc,epoch:1,nonce,expiresAt,signature};
     const response=await api("/api/threshold/contribute",request);
     assert.equal((await reply("/api/threshold/contribute",request)).status,403);
     return openThresholdRecord(publicKey,id,envelope,browser.secret,response.contribution);
@@ -157,6 +158,8 @@ try{
   const enrollment={deviceId:"lab-device",vaultId:runFor(profile),publicShare:browser.publicShare,proofKey};
   assert.equal((await reply("/enroll",enrollment,{signed:false})).status,403);
   await api("/enroll",enrollment);
+  await migrate(await readFile(new URL("existing/migrations/0001_run_identity.sql",import.meta.url),"utf8"));
+  assert.equal((await view()).vaultId,runFor(profile),"An already enrolled device must keep its vault ID");
   assert.equal((await reply("/enroll",enrollment)).status,409);
   const preview=await job("preview");
   assert.equal(preview.pending,16);
@@ -226,6 +229,7 @@ try{
   database="drizzle-lab-fresh";
   await mf.setOptions(await opts("both-protected",database,profile));
   await migrate(await readFile(new URL("fresh/migrations/0001_fresh.sql",import.meta.url),"utf8"));
+  await migrate(await readFile(new URL("fresh/migrations/0001_run_identity.sql",import.meta.url),"utf8"));
   stage="both-protected";
   assert.match(await (await reply("/",undefined,{signed:false})).text(),/<h1>Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入<\/h1>/);
   assert.match(await (await reply("/")).text(),/<title>Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入<\/title>/);
@@ -245,7 +249,10 @@ try{
   assert.equal(empty.profile,"fresh");
   assert.deepEqual(empty.columns.map(x=>x.name),["id","subject","protected_record_id","protected_details","tsuifuda_unprotect_receipt"]);
   assert.ok(empty.columns.find(x=>x.name==="protected_details").notNull);
-  await api("/enroll",{...enrollment,vaultId:runFor(profile)});
+  vaultId=empty.vaultId;
+  assert.match(vaultId,/^drizzle-lab-fresh-test-[a-f0-9]{32}$/);
+  assert.equal((await reply("/enroll",{...enrollment,vaultId:runFor(profile)})).status,409);
+  await api("/enroll",{...enrollment,vaultId});
   assert.equal(await create(null),1);
   assert.equal(await create(""),2);
   const first=await row(1), second=await row(2);

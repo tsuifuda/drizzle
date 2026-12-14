@@ -92,7 +92,7 @@ async function body(request){
 }
 const owner={subject:"lab-owner",deviceId:"lab-device"};
 const scope=()=>sql`1 = 1`;
-async function frame(env,stageName,stage,setup){
+async function frame(env,stageName,stage,setup,labVaultId){
   const d1=env.LAB_DB, fields=setup.fullProtection.inquiries;
   const first=stageName===setup.firstProtectedStage;
   const schema=first?setup.schema:stageName==="plain"?setup.plaintextSchema:{inquiries:tableFor(stage,false)};
@@ -101,14 +101,14 @@ async function frame(env,stageName,stage,setup){
     stage.mirror?{mirrorRestoredFields:{inquiries:stage.mirror}}:{}):null;
   const device=stage.protected.length?await d1.prepare("SELECT * FROM lab_device WHERE id = ?").bind(owner.deviceId).first():null;
   const registry={
-    configuration:async()=>device&&({vaultId:env.LAB_RUN,publicKey:device.public_key}),
-    register:async({vaultId,recordId,enc})=>vaultId===env.LAB_RUN&&Boolean((await d1.prepare(
+    configuration:async()=>device&&({vaultId:labVaultId,publicKey:device.public_key}),
+    register:async({vaultId,recordId,enc})=>vaultId===labVaultId&&Boolean((await d1.prepare(
       "INSERT OR IGNORE INTO lab_record (id,enc) VALUES (?,?)").bind(recordId,enc).run()).meta.changes),
   };
-  return {d1,table,db,schema,protection,device,registry,fields};
+  return {d1,table,db,schema,protection,device,registry,fields,labVaultId};
 }
 async function snapshot(ctx,stageName,stage,run){
-  const {d1,device,fields}=ctx;
+  const {d1,device,fields,labVaultId}=ctx;
   const physical=await d1.prepare("PRAGMA table_info(inquiries)").all();
   const rows=await d1.prepare("SELECT * FROM inquiries ORDER BY id LIMIT 250").all();
   const samples=await Promise.all(rows.results.map(async row=>{
@@ -134,7 +134,7 @@ async function snapshot(ctx,stageName,stage,run){
   const stats={rows:count.n,displayed:samples.length,
     ...Object.fromEntries(stage.protected.map(field=>[field,{pending:samples.filter(row=>!row.protected[field]).length,
       stored:samples.filter(row=>!!row.protected[field]).length}]))};
-  return {run,stage:stageName,columns:physical.results.map(x=>({name:x.name,type:x.type,notNull:!!x.notnull,primaryKey:!!x.pk})),
+  return {run,vaultId:labVaultId,stage:stageName,columns:physical.results.map(x=>({name:x.name,type:x.type,notNull:!!x.notnull,primaryKey:!!x.pk})),
     device:!!device,protected:stage.protected,compare:stage.compare??[],restore:!!stage.restore,stats,rows:samples};
 }
 async function addName(ctx){
@@ -153,8 +153,8 @@ async function addName(ctx){
   return {state:rows.length===3?"more":"done",migrated,conflicts};
 }
 async function contribution(ctx,env,input){
-  const {device,d1}=ctx, now=Math.floor(Date.now()/1000);
-  if(!device || input.vaultId!==env.LAB_RUN || input.deviceId!==owner.deviceId || input.epoch!==1 ||
+  const {device,d1,labVaultId}=ctx, now=Math.floor(Date.now()/1000);
+  if(!device || input.vaultId!==labVaultId || input.deviceId!==owner.deviceId || input.epoch!==1 ||
     !ident.test(input.recordId??"") || !point.test(input.enc??"") || !ident.test(input.nonce??"") ||
     !/^[a-f0-9]{128}$/.test(input.signature??"") || !Number.isSafeInteger(input.expiresAt) ||
     input.expiresAt<=now || input.expiresAt>now+120) return json({error:"forbidden"},403);
@@ -198,17 +198,21 @@ async function handle(request,env,profile,selected,setup,styleNonce){
   }
   if(!browser && !tool) return url.pathname==="/"&&request.method==="GET"?html(loginPage(title,intro)):json({error:"access"},403);
   const {stage:stageName}=selected, stage=stages[stageName];
-  const state=await env.LAB_DB.prepare("SELECT stage,profile FROM lab_state WHERE id=1").first();
+  const state=await env.LAB_DB.prepare("SELECT * FROM lab_state WHERE id=1").first();
   if(!stage || state?.profile!==profile || state.stage!==stageName) return json({error:"stage-mismatch"},409);
   if(url.pathname==="/" && request.method==="GET") return html(page(title,intro,implementationHelp(profile),styleNonce));
   if(url.pathname==="/app.js" && request.method==="GET") return env.LAB_ASSETS.fetch(request);
-  const ctx=await frame(env,stageName,stage,setup);
+  // Existing enrollments retain their original vault identity. A new D1 gets a fresh identity,
+  // so an earlier enrollment stored at the same origin cannot occupy the current browser slot.
+  if(state.vault_nonce!=null && !/^[a-f0-9]{32}$/.test(state.vault_nonce))return json({error:"configuration"},403);
+  const labVaultId=state.vault_nonce ? env.LAB_RUN+"-"+state.vault_nonce : env.LAB_RUN;
+  const ctx=await frame(env,stageName,stage,setup,labVaultId);
   const {d1,table,db,device,protection,registry,schema}=ctx;
   if(url.pathname==="/state"&&request.method==="GET") return json({...await snapshot(ctx,stageName,stage,env.LAB_RUN),profile});
   if(request.method!=="POST") return json({error:"not-found"},404);
   if(url.pathname==="/enroll" && stage.protected.length){
     const input=await body(request);
-    if(device || input.deviceId!==owner.deviceId || input.vaultId!==env.LAB_RUN || !point.test(input.proofKey??"") || !point.test(input.publicShare??"")) return json({error:"enrollment"},409);
+    if(device || input.deviceId!==owner.deviceId || input.vaultId!==labVaultId || !point.test(input.proofKey??"") || !point.test(input.publicShare??"")) return json({error:"enrollment"},409);
     const publicKey=combineThresholdPublicShares(input.publicShare,env.LAB_RELAY_PUBLIC);
     const result=await d1.prepare("INSERT OR IGNORE INTO lab_device (id,proof,public_key) VALUES (?,?,?)").bind(owner.deviceId,input.proofKey,publicKey).run();
     return result.meta.changes===1?json({ok:true}):json({error:"enrollment"},409);
