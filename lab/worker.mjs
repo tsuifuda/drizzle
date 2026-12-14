@@ -76,7 +76,8 @@ ${help.dataBefore}
 </form></div>
 <div class="scroll" tabindex="0" role="region" aria-label="問い合わせの保存データ"><table id="rows" class="data-table"></table></div>
 ${help.data}</section>
-<section id="compare" aria-labelledby="compare-heading" hidden><h2 id="compare-heading">復号・照合</h2><tsuifuda-unprotect></tsuifuda-unprotect></section>
+<section id="compare" aria-labelledby="compare-heading" hidden><h2 id="compare-heading">復号・照合</h2><tsuifuda-unprotect></tsuifuda-unprotect>
+${help.widgetBelow}</section>
 </div></div>
 </main><script type="module" src="/app.js" nonce="${styleNonce}"></script></html>`;
 const html=body=>new Response(body,{headers:{"content-type":"text/html;charset=utf-8"}});

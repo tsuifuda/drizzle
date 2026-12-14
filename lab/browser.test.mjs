@@ -143,7 +143,7 @@ try{
   assert.deepEqual(await js("[..."+$("#inquiry-1")+".cells].slice(2,4).map(cell=>cell.textContent)"),lockedFingerprints);
   const implementation=$("#implementation-data");
   const table=$("#rows");
-  assert.equal(await js("document.querySelectorAll('[aria-labelledby=data-heading] details').length"),1);
+  assert.equal(await js("document.querySelectorAll('[aria-labelledby=data-heading] > details').length"),1);
   assert.equal(await js(table+".closest('.scroll').nextElementSibling==="+implementation),true);
   assert.ok(await js(implementation+".getBoundingClientRect().top - "+table+".closest('.scroll').getBoundingClientRect().bottom >= 24"),"The implementation panel is too close to the saved data table");
   const tableTop=table+".getBoundingClientRect().top+scrollY";
@@ -156,9 +156,9 @@ try{
   assert.match(examples,/db\.select/);
   assert.match(examples,/store\.save/);
   assert.match(examples,/openProtectedFields/);
-  assert.match(examples,/<tsuifuda-unprotect><\/tsuifuda-unprotect>/);
-  assert.match(examples,/@tsuifuda\/drizzle\/unprotect\/widget/);
-  assert.match(examples,/createUnprotectionHandler/);
+  assert.doesNotMatch(examples,/tsuifuda-unprotect|createUnprotectionHandler/);
+  assert.equal(await js($("#implementation-widget")+".parentElement.id"),"compare");
+  assert.equal(await js($("#compare")+".hidden"),true);
   assert.ok(await js("document.documentElement.scrollWidth<=innerWidth"),"Data examples overflow the page");
   await click("#implementation-data summary");
   assert.equal(await js(implementation+".open"),false);
@@ -195,6 +195,12 @@ try{
   await mf.setOptions(await workerOptions("restore-email"));
   await cdp("Page.reload",{ignoreCache:true});
   await wait('document.querySelector("#stage")?.textContent.includes("restore-email") && !document.querySelector("#compare").hidden',"restore email page");
+  assert.equal(await js($("#compare > tsuifuda-unprotect")+".nextElementSibling.id"),"implementation-widget");
+  assert.equal(await js("document.querySelectorAll('#implementation-widget').length"),1);
+  await click("#implementation-widget summary");
+  assert.equal(await js($("#implementation-widget")+".open"),true);
+  assert.match(await js($("#implementation-widget")+".innerText"),/registerUnprotectWidget/);
+  await click("#implementation-widget summary");
   const {root}=await cdp("DOM.getDocument",{depth:-1,pierce:true});
   const findWidget=node=>node.localName==="tsuifuda-unprotect"?node:
     node.children?.map(findWidget).find(Boolean);

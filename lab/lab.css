@@ -37,7 +37,7 @@ select{font:inherit;box-sizing:border-box;min-height:44px;padding:.35rem .55rem}
   .schema-table th:first-child{width:32%}
 }
 .implementation{margin:.8rem 0;padding:.65rem .8rem;border:1px solid #cbd5d8;border-radius:8px;background:#f7fafb}
-#implementation-data{margin-block-start:1.75rem}
+#implementation-data,#compare>#implementation-widget{margin-block-start:1.75rem}
 .implementation summary{cursor:pointer;color:#14566a;font-weight:600;overflow-wrap:anywhere}
 .implementation p,.implementation h3{margin:.65rem 0}
 .implementation pre{box-sizing:border-box;max-width:100%;overflow:auto;margin:.5rem 0;padding:.65rem .8rem;border-radius:6px;background:#eaf0f2;font-size:.86rem}

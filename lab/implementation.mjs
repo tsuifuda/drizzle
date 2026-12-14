@@ -147,6 +147,13 @@ export function implementationHelp(profile){
     '<p>Drizzle の SELECT は復号しません。アプリが閲覧を許可し、API から渡した暗号文だけをブラウザで開きます。<code>row.protectedRead</code> はこの Lab の API が返す形式です。</p>'+
     block(fresh?read:read.replace('const { email, name }','const fields').replace('["email", "name"],','row.protectedRead.fields,').replace('emailLabel.textContent = email ?? "未入力";','if ("email" in fields) emailLabel.textContent = fields.email ?? "未入力";').replace('nameLabel.textContent = name;','if ("name" in fields) nameLabel.textContent = fields.name;'))+
     '<p>セッションを閉じるのと、画面に表示済みの値を消すのは別です。この Lab の「ロックする」は表示済みの値も消します。</p>';
+  const widget=details("implementation-widget","実装を見る：解除ウィジェット",
+    '<h3>解除ウィジェットを管理ページに置く</h3>'+
+    '<p><strong>平文保存・照合・不一致の修正画面は作らなくていい。</strong> Lab の「復号・照合」は、導入先でも使える同じウィジェットです。解除作業中だけ表示します。</p>'+
+    '<p>管理ページの HTML に置きます。</p>'+block(widgetHtml)+
+    '<p>フロントの JavaScript で、導入先の管理者専用ルートと、承認済み端末のパスキー認証をつなぎます。以下は npm 公開後の例です。<code>thresholdClient</code> と <code>approvedDevice</code> は導入先で設定した SDK クライアントと承認済み端末です。</p>'+block(widgetJs)+
+    '<p>サーバー側は <code>createUnprotectionHandler</code> をそのルートに接続し、対象と操作権限を確認します。DB に平文の保存先を用意するのも導入先です。ウィジェットはカラムの作成や、アプリの読み取り先の切り替えはしません。</p>'+
+    '<p>Lab の実装は <code>lab/app.mjs</code> と <code>lab/worker.mjs</code>、導入先の設定手順は <code>MIGRATION.ja.md</code> の「暗号化を一括解除する」です。</p>');
   const data= fresh ?
     details("implementation-data","実装を見る：いつもの Drizzle に、保護したい項目だけ",
       '<p><strong>件名を読み出すのは、いつもの Drizzle。</strong> 例えば件名の一覧なら、下のコードに Tsuifuda の呼び出しは要りません。暗号化していない項目の検索や並べ替えもそのままです。</p>'+
@@ -154,15 +161,9 @@ export function implementationHelp(profile){
       '<p><strong>メールと氏名の保護だけ、Tsuifuda に任せます。</strong> 保護する項目は設定にまとめ、登録・編集は <code>store.save</code> / <code>store.update</code> に通します。画面では、見せたいときだけパスキーで復号します。項目ごとに暗号化の処理を書く必要はありません。</p>'+
       '<h3>問い合わせを登録・編集する</h3>'+writeContent+
       '<h3>パスキーで保護項目を表示する</h3>'+openContent+
-      '<p>暗号化したメールや氏名は、平文の値でそのまま検索できません。</p>'+
-      '<h3>解除ウィジェットを管理ページに置く</h3>'+
-      '<p><strong>平文保存・照合・不一致の修正画面は作らなくていい。</strong> Lab の「復号・照合」は、導入先でも使える同じウィジェットです。解除作業中だけ表示します。</p>'+
-      '<p>管理ページの HTML に置きます。</p>'+block(widgetHtml)+
-      '<p>フロントの JavaScript で、導入先の管理者専用ルートと、承認済み端末のパスキー認証をつなぎます。以下は npm 公開後の例です。<code>thresholdClient</code> と <code>approvedDevice</code> は導入先で設定した SDK クライアントと承認済み端末です。</p>'+block(widgetJs)+
-      '<p>サーバー側は <code>createUnprotectionHandler</code> をそのルートに接続し、対象と操作権限を確認します。DB に平文の保存先を用意するのも導入先です。ウィジェットはカラムの作成や、アプリの読み取り先の切り替えはしません。</p>'+
-      '<p>Lab の実装は <code>lab/app.mjs</code> と <code>lab/worker.mjs</code>、導入先の設定手順は <code>MIGRATION.ja.md</code> の「暗号化を一括解除する」です。</p>') : "";
+      '<p>暗号化したメールや氏名は、平文の値でそのまま検索できません。</p>') : "";
   const dataBefore= fresh ? "" : '<div class="implementation-links">'+
     details("implementation-write","実装を見る：問い合わせの登録・編集",writeContent)+
     details("implementation-read","実装を見る：パスキーで保護項目を表示",openContent)+'</div>';
-  return {setup,storage,data,dataBefore};
+  return {setup,storage,data,dataBefore,widgetBelow:widget};
 }
