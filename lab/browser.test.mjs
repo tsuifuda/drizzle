@@ -284,6 +284,24 @@ try{
   const enrolledAgain=await wait($("#finish")+".hidden ? (!"+$("#new")+".disabled && 'done') : 'finish'","passkey registration on the second D1 in the same browser");
   if(enrolledAgain==="finish"){await click("#finish");await wait("!"+$("#new")+".disabled","second registration finish");}
   assert.equal((await state()).device,true);
+  await click("#new");
+  await fill("subject","Keep this manual inquiry");
+  await fill("name","Manual fixture");
+  await fill("email","manual@example.invalid");
+  await click("#save");
+  await wait("!!"+$("#inquiry-1")+" && "+$("#editor")+".hidden","manual inquiry before loading samples");
+  assert.equal(await js($("#seed")+".hidden"),false);
+  await click("#seed");
+  await wait("!"+$("#new")+".disabled && "+$("#seed")+".hidden && document.querySelectorAll('#rows tbody tr[id]').length===7","load sample inquiries");
+  assert.doesNotMatch(await js($("#rows")+".textContent"),/サンプル 導子|delivery@example.invalid/);
+  await click("#open");
+  await wait("!"+$("#lock")+".hidden","decrypt the sample inquiries");
+  assert.match(await js($("#inquiry-1")+".textContent"),/Keep this manual inquiry.*manual@example.invalid/);
+  assert.match(await js($("#inquiry-2")+".textContent"),/delivery@example.invalid/);
+  assert.match(await js($("#inquiry-3")+".cells[4].textContent"),/NULL/);
+  assert.match(await js($("#inquiry-4")+".cells[4].textContent"),/空文字/);
+  assert.deepEqual(await js('fetch("/seed",{method:"POST",body:"{}"}).then(r=>r.json())'),{added:0});
+
   console.log("Chrome: unprotection widget stylesheet under CSP and passkey save verified.");
   console.log("Chrome: vertical schema, linked labels, automatic ID, row edit, empty string, preserved name ciphertext, and manual lock verified at 390 px.");
 }finally{

@@ -191,7 +191,7 @@ After migration, open the URL printed by the deploy command and enter the access
 
 ### 3. Verify
 
-Register a passkey, then check that:
+Register a passkey. You can add inquiries manually or load six fictional inquiries with populated, NULL, and empty email addresses using “サンプルデータを入れる” (Load sample data). You can load one set during the initial stage; it does not replace manually entered inquiries. Then check that:
 
 1. The empty DB has no plaintext email or name columns and has a NOT NULL `protected_details` column for ciphertext.
 2. You can add, reopen and decrypt a sample inquiry such as “When will my order ship?”.

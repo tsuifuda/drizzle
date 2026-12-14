@@ -57,7 +57,7 @@ const page=(title,intro,help,styleNonce)=>`<!doctype html><html lang="ja"><meta 
 ${help.storage}</div></details></section>
 <section aria-labelledby="data-heading"><h2 id="data-heading">保存データ</h2>
 <div class="toolbar">
-<button id="new" type="button" disabled>新規登録</button><button id="refresh" type="button">DB表示を更新</button>
+<button id="new" type="button" disabled>新規登録</button><button id="seed" type="button" hidden>サンプルデータを入れる</button><button id="refresh" type="button">DB表示を更新</button>
 <button id="register" type="button" hidden>検証用パスキーを登録</button><button id="finish" type="button" hidden>パスキーで設定を完了</button>
 <button id="open" type="button" hidden>パスキーで保護項目を開く</button><button id="lock" type="button" hidden>ロックする</button>
 </div><p id="status" role="status"></p>
@@ -92,6 +92,36 @@ async function body(request){
 }
 const owner={subject:"lab-owner",deviceId:"lab-device"};
 const scope=()=>sql`1 = 1`;
+const samples=[
+  {subject:"配送予定を確認したい",email:"delivery@example.invalid",name:"サンプル 導子"},
+  {subject:"領収書を発行してほしい",email:null,name:"サンプル 領太"},
+  {subject:"色を変更したい",email:"",name:"サンプル 彩"},
+  {subject:"ギフト包装の相談",email:"gift@example.invalid",name:"サンプル 包"},
+  {subject:"注文内容を変更したい",email:"order@example.invalid",name:"サンプル 直"},
+  {subject:"返品方法を知りたい",email:"returns@example.invalid",name:"サンプル 返美"},
+];
+const samplesAvailable="NOT EXISTS (SELECT 1 FROM inquiries WHERE protected_record_id GLOB 'lab-sample-*') AND EXISTS (SELECT 1 FROM lab_state WHERE id=1 AND profile='fresh' AND stage='both-protected')";
+async function canSeed(d1){
+  return Boolean((await d1.prepare("SELECT "+samplesAvailable+" AS available").first()).available);
+}
+async function seedFresh(ctx){
+  const {d1,registry}=ctx;
+  if(!await canSeed(d1))return json({added:0});
+  const seal=createProtectedPayloadWriter({fields:["email","name"],registry});
+  const values=[];
+  for(const [index,{subject,email,name}] of samples.entries()){
+    const recordId="lab-sample-"+(index+1);
+    values.push(subject,recordId,JSON.stringify(await seal(recordId,{email,name})));
+  }
+  // Insert the whole sample in one write. A repeated click or concurrent manual
+  // registration cannot duplicate samples or overwrite an existing inquiry.
+  const placeholders=samples.map(()=>"(?,?,?)").join(",");
+  const result=await d1.prepare("WITH sample(subject,record_id,details) AS (VALUES "+placeholders+") "+
+    "INSERT INTO inquiries (subject,protected_record_id,protected_details) "+
+    "SELECT subject,record_id,details FROM sample WHERE "+samplesAvailable).bind(...values).run();
+  return json({added:result.meta.changes});
+}
+
 async function frame(env,stageName,stage,setup,labVaultId){
   const d1=env.LAB_DB, fields=setup.fullProtection.inquiries;
   const first=stageName===setup.firstProtectedStage;
@@ -208,7 +238,10 @@ async function handle(request,env,profile,selected,setup,styleNonce){
   const labVaultId=state.vault_nonce ? env.LAB_RUN+"-"+state.vault_nonce : env.LAB_RUN;
   const ctx=await frame(env,stageName,stage,setup,labVaultId);
   const {d1,table,db,device,protection,registry,schema}=ctx;
-  if(url.pathname==="/state"&&request.method==="GET") return json({...await snapshot(ctx,stageName,stage,env.LAB_RUN),profile});
+  if(url.pathname==="/state"&&request.method==="GET"){
+    const seedAvailable=profile==="fresh" && stageName==="both-protected" && !!device && await canSeed(d1);
+    return json({...await snapshot(ctx,stageName,stage,env.LAB_RUN),profile,seedAvailable});
+  }
   if(request.method!=="POST") return json({error:"not-found"},404);
   if(url.pathname==="/enroll" && stage.protected.length){
     const input=await body(request);
@@ -219,6 +252,9 @@ async function handle(request,env,profile,selected,setup,styleNonce){
   }
   if(url.pathname==="/api/threshold/session" && device) return json({subject:owner.subject,epoch:1,canApprove:false});
   if(url.pathname==="/api/threshold/contribute" && stage.protected.length) return contribution(ctx,env,await body(request));
+  if(url.pathname==="/seed" && browser && profile==="fresh" && stageName==="both-protected"){
+    return device?seedFresh(ctx):json({error:"enroll-first"},409);
+  }
   if(url.pathname==="/edit" && browser){
     const {id,op,values}=await body(request);
     if(!["create","update"].includes(op) || (op==="create"?id!==undefined:(!Number.isSafeInteger(id)||id<1)) ||

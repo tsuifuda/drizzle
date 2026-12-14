@@ -114,6 +114,7 @@ function render(){
 }
 function syncToolbar(){
   $("#new").disabled=!current || (current.protected.length>0&&!current.device);
+  $("#seed").hidden=!current?.seedAvailable;
   $("#open").hidden=!current?.protected.length || !current.device || isOpen;
   $("#open").disabled=!unlock;
   $("#lock").hidden=!isOpen;
@@ -265,6 +266,15 @@ action("#register",async()=>{
   if(pending.state==="ready")await finish(pending.enrollment);else $("#finish").hidden=false;
 });
 action("#finish",async()=>finish(await pending.finish()));
+action("#seed",async()=>{
+  if(saving || editor){report("編集中の内容を保存するか、フォームを閉じてから操作してください。");return;}
+  saving=true;
+  try{
+    const {added}=await api("/seed",{});
+    await refresh();
+    report(added?"架空の問い合わせを "+added+"件追加しました。":"サンプルはすでに追加されています。");
+  }finally{saving=false;}
+});
 action("#open",async()=>{
   if(!unlock || saving)return;
   const generation=++openGeneration;
