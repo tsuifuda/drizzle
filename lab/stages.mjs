@@ -1,4 +1,3 @@
-export const fields={email:{type:"text",nullable:true},name:{type:"text",nullable:false}};
 export const stages={
   plain:{plain:["email","name"], protected:[]},
   "add-email":{plain:["email","name"],protected:["email"],mirror:["email"],readMirror:true,legacy:true,compare:["email"],job:"backfill"},

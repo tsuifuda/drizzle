@@ -1,0 +1,16 @@
+{
+  "name": "tsuifuda-drizzle-lab-fresh",
+  "private": true,
+  "scripts": {
+    "access:key": "node ../lab-tools.mjs access-key",
+    "dev": "wrangler dev --local --ip localhost --port 8789",
+    "db:migrate": "wrangler d1 migrations apply LAB_DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply LAB_DB --remote",
+    "deploy": "wrangler deploy --secrets-file .local/remote-secrets.json",
+    "cleanup:worker": "wrangler delete drizzle-lab-fresh",
+    "cleanup:db": "wrangler d1 delete drizzle-lab-fresh",
+    "stages": "node ../lab-tools.mjs stages",
+    "advance": "node ../lab-tools.mjs advance",
+    "job": "node ../lab-tools.mjs job"
+  }
+}

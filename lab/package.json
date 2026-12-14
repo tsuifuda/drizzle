@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test.mjs"
+    "test": "node test.mjs && node lab-tools.test.mjs",
+    "test:browser": "node browser.test.mjs"
   },
   "devDependencies": {
-    "miniflare": "5.20261201.0-beta"
+    "miniflare": "5.20261201.0-beta",
+    "wrangler": "4.171.0"
   }
 }

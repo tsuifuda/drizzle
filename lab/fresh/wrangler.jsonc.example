@@ -1,0 +1,27 @@
+{
+  "name": "drizzle-lab-fresh",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "binding": "LAB_ASSETS",
+    "directory": ".assets",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "build": {
+    "command": "node ../build.mjs fresh"
+  },
+  "vars": {
+    "LAB_RUN": "drizzle-lab-fresh"
+  },
+  "d1_databases": [
+    {
+      "binding": "LAB_DB",
+      "database_name": "drizzle-lab-fresh",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

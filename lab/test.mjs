@@ -13,18 +13,35 @@ for(const [index,stage] of stageNames.entries()){
   const guide=stageGuide(stage,"existing",true), next=stageNames[index+1];
   assert.ok(guide.steps.length && guide.checks.length);
   if(next) {
-    assert.equal(guide.commands[0].command,"node ../cli.mjs advance "+next+(reviewedStages.has(next)?" --confirmed":""));
-    assert.equal(guide.commands[2].command,"node ../cli.mjs apply --remote");
-    assert.equal(guide.commands[3].command,"node ../cli.mjs deploy");
+    assert.equal(guide.commands[0].command,"npm run advance -- "+next+(reviewedStages.has(next)?" --confirmed":""));
+    assert.equal(guide.commands[2].command,"npm run db:migrate:remote");
+    assert.equal(guide.commands[3].command,"npm run deploy");
   } else {
     assert.equal(guide.next,null);
     assert.deepEqual(guide.commands,[]);
   }
 }
-assert.match(stageGuide("both-protected","fresh",false).title,/新規アプリ/);
+assert.equal(stageGuide("both-protected","fresh",false).title,"暗号化した問い合わせを登録・編集する");
 assert.match(stageGuide("both-protected","fresh",false).commands[0].command,/restore-email/);
-assert.equal(stageGuide("both-protected","fresh",false).progress,"1 / 7");
-assert.equal(stageGuide("read-name","fresh",false).commands[2].command,"node ../cli.mjs apply --local");
+assert.equal(stageGuide("both-protected","fresh",false).progress,null);
+assert.equal(stageGuide("both-protected","fresh",false).optionalUnprotect,true);
+assert.equal(stageGuide("restore-email","fresh",false).progress,"1 / 6");
+assert.equal(stageGuide("all-plain","fresh",false).progress,"6 / 6");
+assert.equal(stageGuide("read-name","fresh",false).commands[2].command,"npm run db:migrate");
+
+const checkOrigin="https://drizzle-lab-existing.example.workers.dev";
+assert.ok(stageGuide("add-email","existing",true,checkOrigin).steps.some(step=>step.command==="npm run job -- "+checkOrigin+" preview"));
+assert.ok(stageGuide("add-email","existing",false).steps.some(step=>step.command==="npm run job -- --local preview"));
+
+const scriptsFor=async profile=>JSON.parse(await readFile(new URL(profile+"/package.json",import.meta.url),"utf8")).scripts;
+const scripts=await scriptsFor("existing");
+assert.equal(scripts.dev,"wrangler dev --local --ip localhost --port 8788");
+assert.equal((await scriptsFor("fresh")).dev,"wrangler dev --local --ip localhost --port 8789");
+for(const project of [scripts,await scriptsFor("fresh")]){
+  assert.equal(project["db:migrate"],"wrangler d1 migrations apply LAB_DB --local");
+  assert.equal(project["db:migrate:remote"],"wrangler d1 migrations apply LAB_DB --remote");
+  assert.equal(project.deploy,"wrangler deploy --secrets-file .local/remote-secrets.json");
+}
 
 const dir=await mkdtemp(join(tmpdir(),"drizzle-lab-d1-"));
 const origin="https://drizzle-lab-test.example.invalid", token="a".repeat(64);
@@ -56,13 +73,29 @@ try{
     const r=await reply(path,value,opts), data=await r.json();
     assert.equal(r.status,200,path+" "+JSON.stringify(data));return data;
   };
-  const login=async()=>{
-    const result=await mf.dispatchFetch(origin+"/login",{method:"POST",redirect:"manual",headers:{"content-type":"application/x-www-form-urlencoded",origin},body:"token="+token});
+  const submitLogin=async (source={origin})=>mf.dispatchFetch(origin+"/login",{
+    method:"POST",redirect:"manual",headers:{"content-type":"application/x-www-form-urlencoded",...source},body:"token="+token
+  });
+  const login=async source=>{
+    const result=await submitLogin(source);
     assert.equal(result.status,303);
     assert.match(result.headers.get("set-cookie"),/HttpOnly.*SameSite=Strict.*Secure/);
     cookie=result.headers.get("set-cookie").split(";")[0];
   };
+  const loginDocument=await reply("/",undefined,{signed:false});
+  assert.equal(loginDocument.headers.get("referrer-policy"),"same-origin");
+  assert.match(await loginDocument.text(),/<h1>Tsuifuda の Drizzle ORM プラグイン：既存アプリに導入<\/h1>/);
+  for(const source of [{},{origin:"null"},{origin:"https://other.example.invalid"},
+      {origin:"null","sec-fetch-site":"cross-site"},{"sec-fetch-site":"same-site"},
+      {origin:"https://other.example.invalid","sec-fetch-site":"same-origin"},{origin,"sec-fetch-site":"cross-site"}]){
+    const denied=await submitLogin(source);
+    assert.equal(denied.status,403);
+    assert.deepEqual(await denied.json(),{error:"origin"});
+  }
+  await login({"sec-fetch-site":"same-origin"});
+  await login({origin:"null","sec-fetch-site":"same-origin"});
   await login();
+  assert.equal((await reply("/")).headers.get("referrer-policy"),"same-origin");
   assert.equal((await reply("/state",undefined,{signed:false})).status,403);
   assert.equal((await reply("/edit",{}, {from:"https://other.example.invalid"})).status,403);
   const view=()=>api("/state");
@@ -70,14 +103,28 @@ try{
   const initial=await view();
   assert.equal(initial.profile,"existing");
   const html=await (await reply("/")).text();
+  assert.match(html,/<title>Tsuifuda の Drizzle ORM プラグイン：既存アプリに導入<\/title>/);
+  assert.match(html,/問い合わせの追加・編集を続けながら既存データを暗号化/);
   assert.match(html,/id="guide-body"/);
+  assert.match(html,/id="implementation-setup"/);
+  assert.match(html,/npm 公開後のコマンド例/);
+  assert.match(html,/npm install @tsuifuda\/drizzle/);
+  assert.doesNotMatch(html,/npm pack/);
+  assert.match(html,/mirrorLegacyPlaintext/);
+  assert.match(html,/migration preview --config/);
+  assert.match(html,/ALTER TABLE inquiries ADD COLUMN protected_record_id TEXT/);
+  assert.match(html,/lab\/existing\/migrations\/0001_plain\.sql/);
+  assert.match(html,/id="schema"/);
+  assert.match(html,/id="data-heading">保存データ/);
   assert.match(html,/id="refresh"/);
+  assert.match(html,/id="email-mode"/);
+  assert.doesNotMatch(html,/<input name="id"/);
   assert.deepEqual(initial.columns.map(x=>x.name),["id","subject","email","name"]);
   assert.equal(initial.stats.rows,16);
   assert.equal(initial.device,false);
   assert.equal((await row(1)).plain.email.value,null);
   assert.equal((await row(2)).plain.email.value,"");
-  const create=(id,email="extra@example.invalid")=>api("/edit",{op:"create",id,values:{subject:"Synthetic",name:"New Person",email}});
+  const create=async (email="extra@example.invalid")=>(await api("/edit",{op:"create",values:{subject:"Synthetic",name:"New Person",email}})).id;
   const edit=(id,values)=>api("/edit",{op:"update",id,values});
   const job=(name,values={})=>api("/job/"+name,values,{tool:true,signed:false});
   const signing=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
@@ -115,7 +162,8 @@ try{
   assert.equal(preview.pending,16);
   await job("backfill",{apply:true});
   assert.ok((await job("preview")).pending>0);
-  await create(50);
+  const added=await create();
+  assert.equal(added,17);
   await edit(7,{email:"during@example.invalid"});
   while((await job("backfill",{apply:true})).state==="more"){}
   assert.equal((await job("verify")).pending,0);
@@ -133,14 +181,14 @@ try{
   const retained=(await row(7)).protected.name.fingerprint;
   await apply("both-protected");
   await apply("restore-email");
-  await edit(50,{email:"restore@example.invalid"});
+  await edit(added,{email:"restore@example.invalid"});
   assert.equal(await restore("write",["email"]),17);
   assert.equal(await restore("write",["email"]),0);
   assert.equal(await restore("compare",["email"]),17);
   assert.equal((await row(7)).plain.email.used,false);
   await apply("read-email");
   assert.equal((await row(7)).plain.email.used,true);
-  await edit(50,{email:"mixed@example.invalid"});
+  await edit(added,{email:"mixed@example.invalid"});
   assert.equal(await restore("compare",["email"]),17);
   await apply("email-plain");
   assert.equal((await job("cleanup")).removed,0);
@@ -162,11 +210,11 @@ try{
   assert.deepEqual((await view()).columns.map(x=>x.name),["id","subject","email","name"]);
   assert.equal((await view()).device,false);
   assert.equal((await row(7)).plain.name.value,"Edited while adding protection");
-  assert.equal((await row(50)).plain.email.value,"mixed@example.invalid");
+  assert.equal((await row(added)).plain.email.value,"mixed@example.invalid");
   assert.equal((await row(1)).plain.email.value,null);
   assert.equal((await row(2)).plain.email.value,"");
-  await create(51);await edit(51,{name:"Plain after full removal"});
-  assert.equal((await row(51)).plain.name.value,"Plain after full removal");
+  const afterRemoval=await create();await edit(afterRemoval,{name:"Plain after full removal"});
+  assert.equal((await row(afterRemoval)).plain.name.value,"Plain after full removal");
   console.log("D1 lab: plain → adoption → add field → partial removal → full removal; same DB, protections, edits and NULL/empty verified.");
   profile="fresh";
   // Even a mistakenly shared database must not serve the other project's pages.
@@ -179,6 +227,18 @@ try{
   await mf.setOptions(await opts("both-protected",database,profile));
   await migrate(await readFile(new URL("fresh/migrations/0001_fresh.sql",import.meta.url),"utf8"));
   stage="both-protected";
+  assert.match(await (await reply("/",undefined,{signed:false})).text(),/<h1>Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入<\/h1>/);
+  assert.match(await (await reply("/")).text(),/<title>Tsuifuda の Drizzle ORM プラグイン：新規アプリに導入<\/title>/);
+  assert.match(await (await reply("/")).text(),/保存時の暗号化と画面での復号を分ける方法/);
+  const freshHtml=await (await reply("/")).text();
+  assert.match(freshHtml,/id="implementation-schema"/);
+  assert.match(freshHtml,/protectedColumns\(\{ nullable: false \}\)/);
+  assert.match(freshHtml,/protected_record_id TEXT NOT NULL UNIQUE/);
+  assert.match(freshHtml,/protected_details TEXT NOT NULL/);
+  assert.match(freshHtml,/lab\/fresh\/migrations\/0001_fresh\.sql/);
+  assert.match(freshHtml,/store\.update/);
+  assert.match(freshHtml,/openProtectedFields/);
+  assert.doesNotMatch(freshHtml,/mirrorLegacyPlaintext|migration preview --config/);
   const empty=await view();
   assert.equal(empty.stats.rows,0);
   assert.equal(empty.device,false);
@@ -186,8 +246,8 @@ try{
   assert.deepEqual(empty.columns.map(x=>x.name),["id","subject","protected_record_id","protected_details","tsuifuda_unprotect_receipt"]);
   assert.ok(empty.columns.find(x=>x.name==="protected_details").notNull);
   await api("/enroll",{...enrollment,vaultId:runFor(profile)});
-  await create(1,null);
-  await create(2,"");
+  assert.equal(await create(null),1);
+  assert.equal(await create(""),2);
   const first=await row(1), second=await row(2);
   assert.deepEqual(first.plain,{});
   const nameFingerprint=first.protected.name.fingerprint;
@@ -208,7 +268,7 @@ try{
   const untouched=await view();
   assert.equal(untouched.profile,"existing");
   assert.equal(untouched.stats.rows,18);
-  assert.equal((await row(51)).plain.name.value,"Plain after full removal");
+  assert.equal((await row(afterRemoval)).plain.name.value,"Plain after full removal");
   console.log("D1 lab: project bindings, sessions and migration state remain isolated.");
 
 } finally {await mf?.dispose();await rm(dir,{force:true,recursive:true});}

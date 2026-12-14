@@ -1,4 +1,4 @@
-# Tsuifuda for Drizzle
+# Tsuifuda の Drizzle ORM プラグイン
 
 [English](README.md)
 
