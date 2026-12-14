@@ -174,6 +174,32 @@ function drawGuide(){
   const heading=document.createElement("h3");
   heading.textContent=guide.progress ? guide.route+" "+guide.progress+"： "+guide.title : guide.title;
   panel.append(heading);
+  const appChange=(parent,text)=>{
+    const paragraph=document.createElement("p"), label=document.createElement("strong");
+    label.textContent="自分のアプリでやること：";
+    const steps=text.match(/[①②③][^①②③]+/g);
+    if(!steps){
+      paragraph.append(label,text);
+      parent.append(paragraph);
+      return;
+    }
+    paragraph.append(label);
+    const list=document.createElement("ol");
+    list.className="guide-steps";
+    for(const step of steps){
+      const item=document.createElement("li");
+      item.textContent=step.slice(1).trim();
+      list.append(item);
+    }
+    parent.append(paragraph,list);
+  };
+  const appPaths=document.createElement("p");
+  appPaths.textContent="以下の src/ と migrations/ は導入先の配置例です。既存アプリでは同じ役割のファイルを編集します。";
+  panel.append(appPaths);
+  appChange(panel,guide.appChange);
+  const labTitle=document.createElement("h3");
+  labTitle.textContent="Lab で試す";
+  panel.append(labTitle);
   const ordered=document.createElement("ol");
   ordered.className="guide-steps";
   const add=(list,item)=>{
@@ -181,7 +207,15 @@ function drawGuide(){
     list.append(li);
     if(typeof item==="string"){li.textContent=item;return;}
     const label=document.createElement("p"), row=document.createElement("div"), command=document.createElement("code"), copy=document.createElement("button");
-    label.textContent=item.label; command.textContent=item.command; copy.textContent="コピー";
+    if(item.app){
+      const app=document.createElement("p"), title=document.createElement("strong"), lab=document.createElement("strong");
+      title.textContent="自分のアプリ：";
+      lab.textContent="Lab では：";
+      app.append(title,item.app);
+      label.append(lab,item.label);
+      li.append(app);
+    }else label.textContent=item.label;
+    command.textContent=item.command; copy.textContent="コピー";
     copy.type="button"; row.className="guide-command"; row.append(command,copy);li.append(label,row);
     copy.onclick=async()=>{
       try{await navigator.clipboard.writeText(item.command);copy.textContent="コピー済み";}
@@ -205,7 +239,7 @@ function drawGuide(){
     const overview=document.createElement("p");
     overview.textContent="解除すると、選んだ項目を D1 の平文カラムで管理し、以後は表示にパスキーが不要になります。一時的に画面で開く操作とは別です。まずメールだけを解除し、氏名は保護したままにします。続けて氏名も解除できます。";
     const sequence=document.createElement("p");
-    sequence.textContent="平文カラムを用意 → パスキーで復号して保存 → 全件照合 → アプリを平文に切り替え → 不要な暗号文を削除。最初のコマンドではカラムを用意するだけで、復号はしません。";
+    sequence.textContent="平文カラムを用意 → パスキーで復号して保存 → 全件照合 → アプリを平文に切り替え → 不要な暗号文を削除。最初のコマンドは SQL と設定を用意するだけで、DB の変更や復号は行いません。";
     optional.append(summary,overview,sequence,note,next);
     panel.append(optional);
   }else panel.append(note,next);
@@ -217,11 +251,15 @@ function drawGuide(){
   if(guide.next){
     const title=document.createElement("h3"), commands=document.createElement("ol");
     title.textContent="次の段階： "+guide.next;
-    commands.className="guide-steps";
+    commands.className="guide-steps guide-lab-commands";
     guide.commands.forEach(item=>add(commands,item));
     const restart=location.protocol==="https:"?"デプロイが成功したら":"ローカル Worker を再起動したら";
     add(commands,restart+"、このページをブラウザで再読み込みし、「"+guide.next+"」が表示されることを確認します。画面は自動では切り替わりません。");
-    next.append(title,commands);
+    next.append(title);
+    const labNote=document.createElement("p"), labLabel=document.createElement("strong");
+    labLabel.textContent="Lab のコピペ手順：";
+    labNote.append(labLabel,"各コマンドの前に、実アプリで行う作業と、Lab が代わりに用意するものを示します。");
+    next.append(labNote,commands);
     const after=document.createElement("p");
     after.textContent="不一致やエラーが残っている場合は、次に進まないでください。";
     next.append(after);

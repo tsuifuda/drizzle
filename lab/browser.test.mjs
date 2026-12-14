@@ -189,8 +189,9 @@ try{
   assert.equal(await js($("#guide-optional-unprotect")+".open"),false);
   await click("#guide-optional-unprotect summary");
   assert.ok(await js($("#guide-optional-unprotect .guide-next")+".getClientRects().length"));
-  assert.match(await js($("#guide-optional-unprotect .guide-next")+".textContent"),/npm run advance -- restore-email/);
-  assert.match(await js($("#guide-optional-unprotect .guide-next li:last-child")+".textContent"),/ブラウザで再読み込み.*メールだけ戻す.*自動では切り替わりません/);
+  const restoreGuide=await js($("#guide-optional-unprotect .guide-next")+".textContent");
+  assert.match(restoreGuide,/Lab のコピペ手順：.*自分のアプリ：.*schema\.ts.*protection\.ts.*mirrorRestoredFields.*Lab では：.*DB を変更しません.*admin\/tsuifuda-unprotect.*npm run advance -- restore-email/);
+  assert.match(await js($("#guide-optional-unprotect .guide-next .guide-lab-commands > li:last-child")+".textContent"),/ブラウザで再読み込み.*メールだけ戻す.*自動では切り替わりません/);
   await d1.batch(migrationFor("both-protected","restore-email","fresh").split(";").map(s=>s.trim()).filter(Boolean).map(s=>d1.prepare(s)));
   await mf.setOptions(await workerOptions("restore-email"));
   await cdp("Page.reload",{ignoreCache:true});

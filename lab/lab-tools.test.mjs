@@ -4,6 +4,33 @@ import { cp, mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { stageGuide } from "./guide.mjs";
+import { stageNames } from "./stages.mjs";
+
+for(const profile of ["fresh","existing"]){
+  const stages=profile==="fresh"?stageNames.slice(stageNames.indexOf("both-protected")):stageNames;
+  for(const [index,stage] of stages.entries()){
+    const current=stageGuide(stage,profile,true,"https://example.invalid");
+    const next=stages[index+1];
+    assert.ok(current.appChange && current.steps.length && current.checks.length,profile+"/"+stage);
+    assert.ok(current.steps.filter(step=>step.command).every(step=>step.app && step.label),profile+"/"+stage);
+    if(next){
+      assert.ok(current.commands.every(command=>command.app && command.label),profile+"/"+next);
+      assert.ok(current.commands[0].command.startsWith("npm run advance -- "+next));
+      assert.match(current.commands[0].label,/Lab 専用・DB はまだ変更しません/);
+    }else{
+      assert.deepEqual(current.commands,[]);
+    }
+  }
+}
+assert.match(stageGuide("both-protected","fresh",true).appChange,/設定済み/);
+assert.match(stageGuide("restore-email","fresh",true).appChange,/schema\.ts.*tsuifuda_unprotect_receipt.*protection\.ts.*admin\/tsuifuda-unprotect.*復号して照合/);
+assert.match(stageGuide("read-email","fresh",true).commands[0].app,/protection\.ts.*メールだけを外し/);
+const restoreName=stageGuide("email-plain","fresh",true).commands[0];
+assert.match(restoreName.app,/schema\.ts.*name: text\(\).*protection\.ts.*二重書き/);
+assert.match(restoreName.label,/DB を変更しません.*管理画面で復号・保存して照合/);
+assert.equal(restoreName.command,"npm run advance -- restore-name --confirmed");
+assert.match(stageGuide("add-name","existing",true).appChange,/初回変換 CLI は使わず/);
 
 const shared=fileURLToPath(new URL(".",import.meta.url));
 const root=await mkdtemp(join(tmpdir(),"drizzle-lab-tools-"));

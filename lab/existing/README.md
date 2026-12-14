@@ -199,6 +199,60 @@ Check that the sixteen plaintext inquiries are visible and you can add and edit 
 3. **Remove email protection**: save plaintext, pause and resume in Safari, compare, then switch to plaintext reads. Preserve name ciphertext.
 4. **Remove name protection**: compare before dropping encrypted storage. Confirm that ordinary operations require no passkey and preserve NULL, empty strings, and the edited values.
 
+#### What to change in your own app when adding protection
+
+The paths below are **examples in your app**: `src/db/schema.ts` declares tables, `src/db/protection.ts` holds protection rules, `src/worker.ts` serves inquiry endpoints, and `src/admin/unprotect.html` and `src/admin/unprotect.ts` are the admin screen. In an existing app, edit the corresponding files. Put SQL in the D1 binding’s `migrations_dir` in `wrangler.jsonc` (`migrations/` below).
+
+#### Stage 1 example: prepare and restore plaintext email
+
+1. **`src/db/schema.ts`**: Add these entries inside `sqliteTable("inquiries", { ... })`. The receipt records successful write-back. Add it only if it is missing; keep `protectedColumns({ nullable: false })`.
+
+   ```ts
+   email: text(),
+   tsuifudaUnprotectReceipt: text("tsuifuda_unprotect_receipt"),
+   ```
+
+2. **`migrations/`**: Changing the TypeScript does not add D1 columns. From your app root, create a migration and put the SQL below in the new file. Replace `DB` with your D1 binding name.
+
+   ```sh
+   # Create the D1 migration file
+   npx --no-install wrangler d1 migrations create DB restore-inquiry-email
+   ```
+
+   ```sql
+   ALTER TABLE inquiries ADD COLUMN email TEXT;
+   -- Add only if this column is missing in D1
+   ALTER TABLE inquiries ADD COLUMN tsuifuda_unprotect_receipt TEXT;
+   ```
+
+   ```sh
+   # Apply to local D1 and verify the schema, inserts, and edits
+   npx --no-install wrangler d1 migrations apply DB --local
+   ```
+
+   In production, apply the reviewed migration through your deployment workflow before rolling out the app with dual writes.
+
+3. **`src/db/protection.ts`**: Keep email and name in the first argument to `defineProtection`. Add this second argument. Make sure `src/worker.ts` and batch writers save through a `createProtectedStore` instance using the same config. Leave the existing reads unchanged.
+
+   ```ts
+   { mirrorRestoredFields: { inquiries: ["email"] } }
+   ```
+
+4. **`src/worker.ts` and the admin screen**: Mount `createUnprotectionHandler` on the existing admin-only router at `/admin/tsuifuda-unprotect` with `table: "inquiries"` and `fields: ["email"]`. Place `<tsuifuda-unprotect>` in the admin HTML and call `registerUnprotectWidget()` and `.configure({ endpoint, prepareUnlock })` in its TypeScript. See the [route, authorization, and widget examples](../../MIGRATION.md#bulk-unprotection). Do not mount the widget in the ordinary inquiry view.
+5. **In the browser’s admin screen**: Use **Save decrypted values** and authenticate with a passkey to populate `inquiries.email`. Run **Decrypt and compare** and confirm no rows remain unchecked or different. Comparison does not write to the DB.
+
+#### Files and changes for each stage
+
+| Stage | In your app | What to try and verify in the Lab |
+| --- | --- | --- |
+| Before adoption | Locate `inquiries` in `src/db/schema.ts`, its detail and write routes in `src/worker.ts`, and any batch writers. Do not change them yet. | The supplied plaintext rows can be read, added, and edited without a passkey. |
+| Protect email | Add `protectedColumns()` to `inquiries` in `src/db/schema.ts` and add the storage SQL under `migrations/`. Configure email and `mirrorLegacyPlaintext: ["inquiries"]` in `src/db/protection.ts`. Use `store.save / store.update` in `src/worker.ts` and other writers. Follow the examples above and [backfill and verify](../../MIGRATION.md#backfill-plaintext-with-the-cli). | `advance -- add-email` generates test SQL; the `job` helper previews, backfills, and verifies. Editing still works mid-backfill; every converted email matches the original. |
+| Cut over email | Set `protectedColumns({ nullable: false })` in `src/db/schema.ts` and prepare the corresponding SQL under `migrations/`. Switch the detail endpoint in `src/worker.ts` and browser view to passkey-gated decryption. After legacy dependencies drain, remove dual writes from `src/db/protection.ts` and the legacy `email` column from the schema in a separate migration. | `advance -- email-protected --confirmed` bundles constraints and the legacy drop for this fixture. Name stays plaintext; email needs a passkey. |
+| Add name | Add `name: { type: "text", nullable: false }` and `mirrorRestoredFields: { inquiries: ["name"] }` in `src/db/protection.ts`. Keep the old `name` column. Use a job such as `src/jobs/backfill-inquiry-name.ts` to backfill only name. | Use `advance -- add-name` and `job … backfill --apply`. All names compare equal and email ciphertext is unchanged. |
+| Cut over name | Switch the detail endpoint in `src/worker.ts` and the browser view to passkey-gated name decryption. After old readers and writers drain, remove name dual writes from `src/db/protection.ts`, remove the old `name` from `src/db/schema.ts`, and write its drop SQL under `migrations/`. | Use `advance -- both-protected --confirmed`. Both values open with a passkey; subjects are still editable normally. |
+
+Do not rerun the initial backfill CLI to add name to rows that already have ciphertext. Use a field-only backfill. For example, configure `mirrorRestoredFields: { inquiries: ["name"] }` and run `store.update(inquiries, id, { name })` for rows missing the encrypted name while their source values are stable. If concurrent edits are allowed, use a job that checks the source has not changed before storing the encrypted value. The Lab’s name backfill is fixture code for this case.
+
 At each transition, review the SQL and `stage.json` generated by the on-screen steps and commit them together.
 
 ```sh
@@ -211,7 +265,7 @@ npm run deploy
 
 **After deployment, reload the same URL in your browser and check that the next stage is shown.**
 
-SQL generation here is Lab-only; in your application, change your own Drizzle schema. No GitHub push is needed. On failure, stay on the same stage and resume the failed operation after fixing it. A Worker/schema mismatch returns 409.
+`advance` and `job` are Lab-only helpers, not commands to copy into your app. No GitHub push is needed. On failure, stay on the same stage and resume the failed operation after fixing it. A Worker/schema mismatch returns 409.
 
 <details>
 <summary>Optional: verify mismatch repair</summary>
@@ -226,9 +280,36 @@ This is different from opening protected values for a moment. Use your passkey t
 
 **Start at `both-protected`:** Confirm you can open email and name using a passkey. Use only the dedicated test Worker and D1. Review the conditions for each stage and run the displayed commands in order. In the new-app Lab, first expand the optional unprotection section.
 
-#### Advance one stage at a time
+#### What to change in your own app
 
-First, prepare a plaintext column for email. For later stages, use the stage name and commit command shown in the Lab, in the same order.
+The copyable commands operate on this Lab’s Worker and D1. In your app, make the corresponding Drizzle, protection, and read/write changes, then use your own migrations and deployment workflow. Do not copy `advance`, `stage.json`, `lab_state`, or `lab_guard`.
+
+| Stage | In your app | What the Lab prepares |
+| --- | --- | --- |
+| 1. Restore email | Follow the stage 1 example above. | `advance -- restore-email` generates the column-add and stage-tracking SQL. It does not decrypt or save values. |
+| 2. Read plaintext email | In the detail endpoint in `src/worker.ts` and its browser view, return and display `inquiries.email` instead of the decrypted email. Leave `src/db/protection.ts` unchanged and compare again after editing. | `advance -- read-email --confirmed` generates the stage config for the read switch and the Lab’s guard SQL. No column is added. |
+| 3. Write plaintext email | Remove email from `defineProtection` and remove its dual-write setting in `src/db/protection.ts`. Keep plaintext `email` and ciphertext storage in `src/db/schema.ts`. After old readers and writers drain, use `createUnprotectionCleanup` in an admin job such as `src/jobs/cleanup-inquiry-email.ts`. Preview with `runBatch({ cursor })`; after approval use `runBatch({ cursor, apply: true, confirmedCutover: true })`. Start each pass with `cursor: null` and follow the returned cursor to the end. | `advance -- email-plain --confirmed` generates the stage config and guard SQL. The separate `job -- … cleanup --apply --confirmed` removes ciphertext. |
+| 4. Restore name | Add `name: text()` in `src/db/schema.ts` and `ALTER TABLE inquiries ADD COLUMN name TEXT;` in a new `migrations/` file. Keep protecting name in `src/db/protection.ts` and change the second argument to `mirrorRestoredFields: { inquiries: ["name"] }`. On the admin route, select `fields: ["name"]` and a new `campaign`. Save and compare names only. | `advance -- restore-name --confirmed` generates the column-add and stage-tracking SQL. It does not fill the column. |
+| 5. Read plaintext name | In `src/worker.ts` and its browser detail view, return and display `inquiries.name` instead of the decrypted name. Keep dual writes in `src/db/protection.ts` and compare again after editing. | `advance -- read-name --confirmed` generates the stage config and guard SQL. It leaves ciphertext in place. |
+| 6. Retire encrypted storage | After all rows match and old processes have drained, switch inquiry writes in `src/worker.ts` to ordinary Drizzle and close the admin route. Set `name` to `text().notNull()` in `src/db/schema.ts`. Check dependencies before removing `protectedColumns(...)`, `tsuifudaUnprotectReceipt`, and the `inquiries` entry in `src/db/protection.ts`. Write and review a separate drop migration in `migrations/`. | `advance -- all-plain --confirmed` generates SQL to rebuild the Lab fixture table. Do not apply that SQL to your app. |
+
+The protection config change in stage 3 (after verifying stage 2):
+
+```diff
+ const protection = defineProtection({
+   inquiries: {
+-    email: { type: "text", nullable: true },
+     name: { type: "text", nullable: false },
+   },
+-}, { mirrorRestoredFields: { inquiries: ["email"] } });
++});
+```
+
+Once plaintext-only writes begin, old ciphertext can go stale. Reverting the deployment does not restore protection. See [widget setup, comparison, and partial unprotection](../../MIGRATION.md#bulk-unprotection).
+
+#### Advance one stage at a time in the Lab
+
+In your app, add the plaintext email column to `src/db/schema.ts`, write its SQL migration, and enable dual writes in `src/db/protection.ts`. In the Lab, the first `advance` prepares the equivalent SQL and selects the prewritten dual-write code for the next deploy. It leaves the DB unchanged. Apply and deploy below, then use the widget to decrypt and save separately. For later stages, the screen pairs each copyable command with the corresponding work in your app.
 
 ```sh
 # Generate SQL to add the email column and update stage.json without changing the database
@@ -250,7 +331,7 @@ npm run deploy
 
 #### Remove email protection first, then name protection
 
-1. **Prepare and fill the plaintext email column (`restore-email`).** `draft-restore` checks the destination and target rows without writing. In the browser with the registered test passkey, open the decryption and comparison panel, choose to save decrypted values, select email only, and authenticate. Refresh the DB display. In “保存データ” (stored data), check that “メール｜DB状態” (email in the DB) shows both plaintext and ciphertext for populated email addresses, that NULL and empty values are preserved, and that name ciphertext remains. The app still reads from ciphertext at this stage. Compare all decrypted values with the stored plaintext. Comparison does not write.
+1. **Prepare and fill the plaintext email column (`restore-email`).** `draft-restore` reports the selected fields, destination columns, and any SQL needed to add missing columns; it does not write. In the browser with the registered test passkey, open the decryption and comparison panel, choose to save decrypted values, select email only, and authenticate. Refresh the DB display. In “保存データ” (stored data), check that “メール｜DB状態” (email in the DB) shows both plaintext and ciphertext for populated email addresses, that NULL and empty values are preserved, and that name ciphertext remains. The app still reads from ciphertext at this stage. Compare all decrypted values with the stored plaintext. Comparison does not write.
 2. **Switch email reads to plaintext (`read-email`).** Confirm that email is readable without a passkey and the name is still protected. Edit an email while the app still writes both versions, then compare all rows again.
 3. **Remove only the email ciphertext (`email-plain`).** Confirm that new email edits write to plaintext only. Preview with the on-screen `cleanup` command, then remove the email ciphertext with `cleanup --apply --confirmed`. Preview again: `eligible` and `conflicts` should be zero, and names should still open with the passkey. Stop here if you only want partial removal.
 4. **Save names as plaintext (`restore-name`).** Use `draft-restore` to check the destination. Select only the name, authenticate, save the decrypted values, then compare all rows.
