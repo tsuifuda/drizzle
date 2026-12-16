@@ -145,7 +145,9 @@ Return only rows the viewer may access, then decrypt in the browser after the SD
 
 ### 1. Prepare
 
-Run from the repository root. When pasting, copy only the command lines, not the `#` comments.
+Use this setup for a new run or to start over. To start over, [clean up](#5-clean-up) the previous test Worker and D1, then start from the initial development branch. Skip this section if you are resuming the same run.
+
+Run from the repository root.
 
 ```sh
 # Install repository dependencies
@@ -154,14 +156,14 @@ npm ci
 # Install Lab dependencies
 npm ci --prefix lab
 
-# From the base development branch, create the test branch for an existing app (omit -c if it already exists)
+# Create the test branch for an existing app from the initial base (use a different name if taken)
 git switch -c test/drizzle-lab-existing
 
 # Enter the test project
 cd lab/existing
 
-# Copy the Wrangler template without replacing an existing config
-test -e wrangler.jsonc || cp wrangler.jsonc.example wrangler.jsonc
+# Copy the Wrangler template, replacing any previous local config
+cp wrangler.jsonc.example wrangler.jsonc
 ```
 
 The working `wrangler.jsonc` is ignored by Git. On first deploy, Wrangler creates the dedicated D1 and writes its ID to this file.
@@ -357,7 +359,7 @@ npm run cleanup:db
 
 If you no longer need the test passkey, remove it from your password manager.
 
-To start over after deleting D1, remove your working `wrangler.jsonc` and copy the template again in step 1. With a new D1, you can register a test passkey again at the same URL in the same browser without clearing site data.
+To start over after deleting the Worker and D1, return to [step 1](#1-prepare). With a new D1, you can register a test passkey again at the same URL in the same browser without clearing site data.
 
 ## Optional: local-only rehearsal
 
