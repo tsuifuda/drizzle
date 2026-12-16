@@ -19,6 +19,24 @@ const desktopGuide=matchMedia("(min-width: 1050px)");
 const syncGuideLayout=()=>{if(desktopGuide.matches)$("#guide-disclosure").open=true;};
 desktopGuide.addEventListener("change",syncGuideLayout);
 syncGuideLayout();
+const guideContent=$(".guide-content");
+guideContent.addEventListener("wheel",event=>{
+  if(!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey)return;
+  const mode=event.deltaMode;
+  if(event.deltaY<=0 || Math.abs(event.deltaX)>=event.deltaY)return;
+  const max=guideContent.scrollHeight-guideContent.clientHeight;
+  if(max<=0)return;
+  const unit=mode===1 ? parseFloat(getComputedStyle(guideContent).lineHeight)||16 :
+    mode===2 ? guideContent.clientHeight : 1;
+  const amount=event.deltaY*unit;
+  // Trackpads can keep a gesture attached to the inner scroller after it reaches its end.
+  event.preventDefault();
+  const current=Math.max(0,Math.min(max,guideContent.scrollTop));
+  const inside=Math.min(amount,max-current);
+  guideContent.scrollTop=current+inside;
+  const outside=amount-inside;
+  if(outside>0)window.scrollBy({top:outside,behavior:"instant"});
+},{passive:false});
 const revealSchema=hash=>{
   if(hash!=="#schema-heading"&&hash!=="#implementation-schema")return;
   $("#schema-panel").open=true;

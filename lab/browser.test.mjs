@@ -257,6 +257,48 @@ try{
   assert.equal(await js($(".guide-open-icon")+".getClientRects().length"),1);
   await click("#guide-heading");
   assert.equal(await js(disclosure+".open"),true);
+  // Wheel inside the open guide, without scrolling the surrounding page first.
+  await cdp("Emulation.setDeviceMetricsOverride",{width:1280,height:560,deviceScaleFactor:1,mobile:false});
+  const guideContent=$(".guide-content");
+  const waitLayout=()=>js("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
+  const guideWheel=async deltaY=>{
+    const point=await js("(()=>{const rect="+guideContent+".getBoundingClientRect();return {x:Math.round(rect.left+30),y:Math.round(rect.top+35)};})()");
+    await cdp("Input.dispatchMouseEvent",{type:"mouseWheel",...point,deltaX:0,deltaY});
+  };
+  await js("scrollTo(0,0);"+guideContent+".scrollTop=0");
+  await waitLayout();
+  const initialGuide=await js("({bottom:"+guide+".getBoundingClientRect().bottom,height:innerHeight,overflow:"+guideContent+".scrollHeight-"+guideContent+".clientHeight})");
+  assert.ok(initialGuide.bottom>initialGuide.height && initialGuide.overflow>60,"Fixture does not reproduce the clipped desktop guide: "+JSON.stringify(initialGuide));
+  await guideWheel(40);
+  await wait(guideContent+".scrollTop>0","scroll part way through the guide");
+  assert.equal(await js("scrollY"),0,"The page scrolled before the guide reached its end");
+  const atGuideEnd=guideContent+".scrollHeight-"+guideContent+".clientHeight-"+guideContent+".scrollTop<=1";
+  // Reaching the boundary alone must not move the page.
+  await js(guideContent+".scrollTop="+guideContent+".scrollHeight");
+  await wait(atGuideEnd,"reach the guide boundary");
+  await waitLayout();
+  assert.equal(await js("scrollY"),0,"The page jumped when the guide reached its end");
+  // Further input on the guide should be handled by native vertical scroll chaining.
+  await delay(350);
+  await guideWheel(24);
+  await wait("scrollY>=23","continue scrolling the page from the guide boundary");
+  await waitLayout();
+  const firstPageScroll=await js("scrollY");
+  assert.ok(Math.abs(firstPageScroll-24)<=2,"The page jumped instead of following the wheel");
+  await guideWheel(19);
+  await wait("scrollY>="+(firstPageScroll+18),"continue moving the page by a second wheel increment");
+  await waitLayout();
+  assert.ok(Math.abs(await js("scrollY")-firstPageScroll-19)<=2,"The next wheel input did not scroll the page incrementally");
+  assert.ok(await js(atGuideEnd),"The panel left its scroll boundary while the page scrolled");
+  // One wheel gesture must be able to reach the guide's end and scroll the page.
+  await js("scrollTo(0,0);"+guideContent+".scrollTop="+guideContent+".scrollHeight-16-"+guideContent+".clientHeight");
+  await waitLayout();
+  await guideWheel(25);
+  await guideWheel(15);
+  await wait("scrollY>=23","chain continuous wheel input across the guide boundary");
+  await waitLayout();
+  assert.ok(await js(atGuideEnd),"A gesture crossing the boundary did not reach the end of the guide");
+  assert.ok(Math.abs(await js("scrollY")-24)<=2,"The page did not receive only the excess from continuous input");
   await cdp("Emulation.setDeviceMetricsOverride",{width:1280,height:800,deviceScaleFactor:1,mobile:false});
   await js("scrollTo(0, "+guide+".getBoundingClientRect().top + scrollY + 100)");
   assert.ok(await js(guide+".getBoundingClientRect().top >= 0 && "+guide+".getBoundingClientRect().top < 25"),"Guide does not stick when the wide page is scrolled");

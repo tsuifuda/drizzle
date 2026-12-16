@@ -64,7 +64,7 @@ select{font:inherit;box-sizing:border-box;min-height:44px;padding:.35rem .55rem}
 .lab-workspace:has(#guide-disclosure:not([open])) #guide{justify-self:start;width:3rem}
 #guide-disclosure:not([open]) #guide-heading{justify-content:center;min-height:46px;padding:0;border-radius:9px;background:#f5fafb}
 #guide-disclosure:not([open]) #guide-heading:hover{background:#eaf2f5}
-.guide-content{box-sizing:border-box;max-height:18rem;max-height:min(31dvh,18rem);overflow:auto;overscroll-behavior:contain;padding:.55rem .8rem .8rem;border-top:1px solid #d8dfe2;overflow-wrap:anywhere}
+.guide-content{box-sizing:border-box;max-height:18rem;max-height:min(31dvh,18rem);overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto;padding:.55rem .8rem .8rem;border-top:1px solid #d8dfe2;overflow-wrap:anywhere}
 .guide-jumps{display:flex;gap:.25rem .85rem;flex-wrap:wrap}
 .guide-jumps a{color:#14566a;text-underline-offset:.2em}
 .guide-widths{display:flex;gap:.125rem;padding:.1875rem;border-radius:8px;background:#eff4f6}
