@@ -154,8 +154,8 @@ npm ci
 # Install Lab dependencies
 npm ci --prefix lab
 
-# Create the test branch (omit -c if it already exists)
-git switch -c test/drizzle-lab-check-01
+# From the base development branch, create the test branch for an existing app (omit -c if it already exists)
+git switch -c test/drizzle-lab-existing
 
 # Enter the test project
 cd lab/existing
