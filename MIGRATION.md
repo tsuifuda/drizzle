@@ -99,7 +99,7 @@ Run `tsuifuda-drizzle migration verify --config ./tsuifuda-migration.mjs` agains
 
 The report contains counts, not record values or keys. Grouped legacy ciphertext is checked for structure only: its encrypted field names cannot be inspected. This is not a decryption or plaintext equality test. A successful local check does not attest to production data. This command does not generate or apply schema changes.
 
-## Draft and run the reviewed cutover
+## Generate, review, and apply the cutover SQL
 
 Install `drizzle-kit@0.31.11` where you generate the draft. Use the currently deployed Drizzle schema including the old columns and point the generator at the local database with that schema applied.
 

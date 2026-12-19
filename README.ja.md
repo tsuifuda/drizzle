@@ -2,7 +2,15 @@
 
 [English](README.md)
 
-Drizzle ORM (SQLite / Cloudflare D1) と Tsuifuda Passkey Vault をつなぐ開発中のアダプターです。問い合わせ管理なら、受付日と対応状況は普通の列に残し、氏名・連絡先を1つの暗号化列に保存します。SELECT やフィルターでは自動復号しません。保護する項目名の定義は、ブラウザでもそのまま使えます。
+Drizzle ORM（SQLite / Cloudflare D1）と Tsuifuda Passkey Vault を組み合わせて、選んだ項目だけを暗号化できます。たとえば問い合わせ管理では、受付日や対応状況で絞り込みながら、氏名と連絡先は暗号文として保存できます。検索や絞り込みの際に自動で復号することはありません。保護項目の定義はブラウザでも共有できます。
+
+## インストール
+
+[npmでベータ版を公開しています](https://www.npmjs.com/package/@tsuifuda/drizzle)。Node.js 22.16 以上の環境で、アプリのディレクトリから実行してください。
+
+```sh
+npm install @tsuifuda/drizzle@0.1.0-beta.1 @tsuifuda/sdk@0.2.0-beta.1 drizzle-orm@0.45.4
+```
 
 ## 新規アプリに導入する
 
@@ -58,13 +66,13 @@ await store.save(schema.inquiries, {
 
 ## Relayの接続と低レベルAPI
 
-パッケージは開発中で、npmには未公開です。書き込み側には Drizzle ORM と対応する Tsuifuda SDK が必要です。
+この節では、書き込みサーバーから Relay に接続する方法と、保存処理を個別に組み立てる場合の API を説明します。
 
 1. Drizzle のスキーマに `protectedFieldsColumn("protected_details").notNull()` を追加する。
 2. **書き込みサーバー**で、保護する項目名と、初期設定済みの Relay の `ThresholdRegistry` サービスバインディングを渡す。暗号化にはインストール済みの SDK を使うので、暗号化関数を自分で渡す必要はありません。
 3. 新しいレコードIDを発行し、返った暗号文だけを保存する。
 
-Cloudflare Workers の場合は、**書き込みサーバー側だけ**に次のサービスバインディングを追加します。登録口はブラウザや公開APIに中継しません。Relayの初期設定は [導入手順](https://github.com/tsuifuda/relay/blob/main/docs/deployment.md) を参照してください。
+Cloudflare Workers の場合は、**書き込みサーバー側だけ**に次のサービスバインディングを追加します。Relay の登録用インターフェースは、ブラウザや公開 API に中継しないでください。Relayの初期設定は [導入手順](https://github.com/tsuifuda/relay/blob/main/docs/deployment.md) を参照してください。
 
 ```toml
 [[services]]
@@ -104,7 +112,7 @@ await db.insert(inquiries).values({
 
 ## 保護項目を表示する
 
-行を読む設定は一度だけ。各画面で暗号文や復号用IDを取り出さず、APIの行をそのまま渡せます。
+読み取りの設定は一度だけ行います。各画面で暗号文や復号用 ID を取り出す必要はなく、API が返した行をそのまま渡せます。
 
 ```js
 import { createProtectedRowReader } from "@tsuifuda/drizzle/browser";
@@ -131,10 +139,10 @@ displayName.textContent = details.name;
 保護をやめる項目は[一括解除の手順](MIGRATION.ja.md#暗号化を一括解除する)を参照してください。管理者向けウィジェットは許可済み端末で認証し、平文を書き戻すところまで行います。暗号文の削除やアプリの切り替えは自動では行いません。
 
 
-導入から解除までの結合検証は、[Cloudflare移行検証サイトの手順](lab/README.ja.md)を参照してください。
+導入から解除までの結合検証は、[Cloudflare移行検証サイトの手順](https://github.com/tsuifuda/drizzle/blob/main/lab/README.ja.md)を参照してください。
 
 ## 動作確認
 
-`npm ci` のあと `npm test` と `npm run typecheck`。SDKはnpmから入るため、別のチェックアウトは不要です。`npm run check:package` は配布用のアーカイブを一時プロジェクトにインストールし、実際のSDKで暗号化・Drizzle経由の保存・復号まで確認します。
+このリポジトリを開発する場合は、`npm ci` のあとに `npm test` と `npm run typecheck` を実行します。SDK は npm からインストールするため、ソースを別途取得する必要はありません。`npm run check:package` は配布用のアーカイブを一時プロジェクトにインストールし、実際のSDKで暗号化・Drizzle経由の保存・復号まで確認します。
 
-本物のSDKとD1を組み合わせた導入例は [紙日和の問い合わせ管理デモ](https://github.com/tsuifuda/demo) に移しました。デモアプリはパッケージの配布物に含まれません。
+公開版の SDK と D1 を組み合わせた実装例は [紙日和の問い合わせ管理デモ](https://github.com/tsuifuda/demo) を参照してください。デモアプリは npm パッケージに含まれず、本番向けの Relay 構成を示すものではありません。

@@ -1,6 +1,8 @@
-# Tsuifuda の Drizzle ORM プラグイン：Cloudflare 検証手順
+# Cloudflare で試す Drizzle ORM プラグイン
 
-- [新規アプリに導入する](fresh/README.ja.md)
-- [既存アプリを移行する](existing/README.ja.md)
+新規アプリへの導入と既存アプリの移行を、Cloudflare D1 の検証用環境で試せます。自分のアプリへの導入例と Lab の実行手順は、それぞれのガイドで分けています。
+
+- [新規アプリへの導入を試す](fresh/README.ja.md)
+- [既存アプリの移行を試す](existing/README.ja.md)
 
 [English](README.md)

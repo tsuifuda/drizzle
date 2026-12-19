@@ -9,7 +9,7 @@ You're already handling support for a fictional online store with 16 plaintext i
 
 [Migration guide](../../MIGRATION.md)
 
-## Integrate into your own app (read-only walkthrough)
+## Integrate into your own app
 
 [Skip the integration walkthrough and try the Lab](#run-the-configured-lab)
 
@@ -18,8 +18,8 @@ You're already handling support for a fictional online store with 16 plaintext i
 ### 1. Install from npm
 
 ```sh
-# Run in your own app after npm publication
-npm install @tsuifuda/drizzle @tsuifuda/sdk@0.2.0-beta.1 drizzle-orm@0.45.4
+# Run from your application directory.
+npm install @tsuifuda/drizzle@0.1.0-beta.1 @tsuifuda/sdk@0.2.0-beta.1 drizzle-orm@0.45.4
 ```
 
 ### 2. Choose the protected fields and storage

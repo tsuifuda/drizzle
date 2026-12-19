@@ -1,19 +1,21 @@
-# Publish an npm beta
+# Beta release guide
 
 [日本語](RELEASE.ja.md)
 
-Use a release commit on `main` with matching versions in `package.json` and `package-lock.json`. Tag that commit (first beta: `v0.1.0-beta.1`) and push the tag. Lab and test files are not shipped.
+This guide is for maintainers. To use the adapter, see [Install](README.md#install). [The first beta, `0.1.0-beta.1`](https://www.npmjs.com/package/@tsuifuda/drizzle/v/0.1.0-beta.1), is already on npm. A published version cannot be published again.
 
-1. Open **Actions → Publish npm beta → Run workflow**, select `main`, enter the tag, and leave **publish** unchecked. The workflow tests the selected commit and the packed consumer package, then uploads the tested archive. A failed check blocks publication.
-2. If this is a new package and npm does not yet offer its Trusted Publisher settings, download and extract the verified artifact, then publish that exact archive once with your npm account and its two-factor authentication:
+## Prepare and verify the release
 
-   ```sh
-   # Run from the directory with the downloaded and extracted archive.
-   npm publish ./tsuifuda-drizzle-0.1.0-beta.1.tgz --registry https://registry.npmjs.org/ --access public --tag beta --ignore-scripts
-   ```
+1. Set the same version in `package.json` and `package-lock.json`, and land the change on `main`.
+2. Create a matching tag on the release commit (for example, `v0.1.0-beta.2`) and push the tag.
+3. Open **Actions → Publish npm beta → Run workflow**, select `main`, enter the tag, and leave **publish** unchecked. The workflow tests the tagged commit and installs the packed package in a separate project to verify it. When it succeeds, the verified `.tgz` appears under **Artifacts** in the workflow run.
 
-   Skip this if the version is already published. The first upload does not make it the `latest` release.
-3. In GitHub, create the `npm-release` environment and limit it to the `main` branch. In the npm package's [Trusted Publisher settings](https://docs.npmjs.com/trusted-publishers/), select GitHub Actions. Set organization `tsuifuda`, repository `drizzle`, workflow filename `publish-npm-beta.yml`, and environment `npm-release`. Allow `npm publish`. Configure this when the next unpublished beta is ready: npm requires the first trusted publish within two days of setup.
-4. For later beta tags, run the same workflow from `main` with **publish** checked. It publishes only the verified archive, using OIDC without an npm token. Confirm the expected version on npm under **beta**.
+## Set up trusted publishing if necessary
 
-A GitHub Release description is optional. Creating one does not trigger npm publishing.
+In GitHub, create the `npm-release` environment and limit it to the `main` branch. In the npm package's [Trusted Publisher settings](https://docs.npmjs.com/trusted-publishers/), select GitHub Actions. Set the organization to `tsuifuda`, the repository to `drizzle`, the workflow filename to `publish-npm-beta.yml`, and the environment to `npm-release`. Allow `npm publish`.
+
+## Publish to npm
+
+Run the same workflow from `main` with the same tag and **publish** checked. If verification succeeds, the workflow publishes the verified archive under the `beta` tag using OIDC, without an npm token. Run `npm view @tsuifuda/drizzle dist-tags` and confirm that `beta` points to the intended version.
+
+The npm package does not include the Lab or test files. Creating a GitHub Release is optional and does not publish the package to npm.

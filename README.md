@@ -4,6 +4,14 @@
 
 Encrypt selected fields in a Drizzle ORM application with Tsuifuda Passkey Vault. In a support inbox, for example, staff can still filter by date or status while names and contact details are stored in an encrypted column. The adapter supports SQLite and Cloudflare D1. It does not decrypt fields automatically when you query the database.
 
+## Install
+
+[A beta is available on npm](https://www.npmjs.com/package/@tsuifuda/drizzle). From your application directory, run the following with Node.js 22.16 or later:
+
+```sh
+npm install @tsuifuda/drizzle@0.1.0-beta.1 @tsuifuda/sdk@0.2.0-beta.1 drizzle-orm@0.45.4
+```
+
 ## New applications
 
 Start with `protectedColumns({ nullable: false })` in the first migration, use the adapter for every protected write, and verify a test record with an authorized browser. Do not add plaintext columns for the protected values. No backfill or cleanup is needed.
@@ -56,7 +64,7 @@ The high-level store supports strings, safe integers, booleans, and null. Null i
 
 ## Wire up Relay or use the lower-level API
 
-The adapter is in development and is not available on npm yet. Your write server needs Drizzle ORM and a compatible Tsuifuda SDK.
+This section explains how to connect your write server to Relay and how to use the lower-level API if you need to assemble the write path yourself.
 
 1. Add a column with `protectedFieldsColumn("protected_details").notNull()` to your Drizzle schema.
 2. Pass the field names and a private `ThresholdRegistry` binding from an initialized Relay to `createProtectedFieldsWriter`. The writer uses the installed SDK, so you do not need to supply an encryption function.
@@ -132,7 +140,7 @@ Stop protecting selected fields using the [bulk unprotection guide](MIGRATION.md
 
 ## Test it locally
 
-For adoption and removal rehearsals with the current checkout, follow the [Cloudflare migration lab](lab/README.md).
+For adoption and removal rehearsals with the current checkout, follow the [Cloudflare migration lab](https://github.com/tsuifuda/drizzle/blob/main/lab/README.md).
 
 Run `npm ci`, then `npm test` and `npm run typecheck`. The tests use the SDK from npm, so a separate SDK checkout is not required. `npm run check:package` installs the packaged adapter into a temporary project and verifies encryption, database storage through Drizzle, and decryption using the published SDK.
 
